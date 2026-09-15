@@ -83,6 +83,7 @@ public final class Response<T> {
         this.body = body;
     }
 
+    @NonNull
     public T body() {
         return body;
     }

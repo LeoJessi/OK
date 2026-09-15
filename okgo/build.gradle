@@ -15,11 +15,15 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    tasks.withType(JavaCompile) {
+        options.compilerArgs << '-parameters'
+    }
 }
 
 dependencies {
     api 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'androidx.appcompat:appcompat:1.6.1'
-    implementation 'com.github.LeoJessi:JHelper:1.4.18'
+    implementation 'com.github.LeoJessi:JHelper:1.9.10'
     implementation 'com.google.code.gson:gson:2.10.1'
 }
