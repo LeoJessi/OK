@@ -26,6 +26,7 @@ import top.jessi.okgo.cache.CacheMode;
 import top.jessi.okgo.callback.Callback;
 import top.jessi.okgo.db.CacheManager;
 import top.jessi.okgo.exception.HttpException;
+import top.jessi.okgo.host.HostManager;
 import top.jessi.okgo.model.Response;
 import top.jessi.okgo.request.base.Request;
 import top.jessi.okgo.utils.HeaderParser;
@@ -51,6 +52,8 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
     protected Call rawCall;
     protected Callback<T> mCallback;
     protected CacheEntity<T> cacheEntity;
+    /** 是否已切换到默认主机地址（终结状态，不再转移） */
+    protected boolean mUsingDefaultHost;
 
     public BaseCachePolicy(Request<T, ? extends Request> request) {
         this.request = request;
@@ -117,8 +120,11 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
                 if (canceled) {
                     rawCall.cancel();
                 } else {
-                    requestNetworkSync();
+                    return requestNetworkSync();
                 }
+            } else if (switchToNextHost()) {
+                // 切换到下一个可用主机地址后重试
+                return requestNetworkSync();
             }
             return Response.error(false, rawCall, null, throwable);
         }
@@ -137,11 +143,20 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
                     } else {
                         rawCall.enqueue(this);
                     }
-                } else {
-                    if (!call.isCanceled()) {
-                        Response<T> error = Response.error(false, call, null, e);
-                        onError(error);
+                    return;
+                }
+                // 故障转移：切换到下一个可用主机地址后重试
+                if (switchToNextHost()) {
+                    if (canceled) {
+                        rawCall.cancel();
+                    } else {
+                        rawCall.enqueue(this);
                     }
+                    return;
+                }
+                if (!call.isCanceled()) {
+                    Response<T> error = Response.error(false, call, null, e);
+                    onError(error);
                 }
             }
 
@@ -170,6 +185,44 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
                 }
             }
         });
+    }
+
+    /**
+     * 切换到下一个可用的主机地址（故障转移）。
+     * <p>
+     * 仅对池注入的请求生效：先移除失败的地址，再取池中的下一个；
+     * 池空后切换到默认地址（终结状态），默认地址失败则返回 false。
+     *
+     * @return true 表示已切换并重建请求，可以重试；false 表示无法继续转移
+     */
+    private boolean switchToNextHost() {
+        if (!request.isUrlFromPool()) {
+            // 用户指定的地址不参与故障转移
+            return false;
+        }
+        if (mUsingDefaultHost) {
+            // 已经用过默认地址，终止转移
+            return false;
+        }
+        HostManager hostManager = OK.getInstance().getHostManager();
+        hostManager.removeHost(request.getUsedHost());
+        if (hostManager.hasNext()) {
+            request.updateUrl(hostManager.getHost());
+        } else {
+            // 池已空，切换到默认地址（兜底）
+            String defaultHost = hostManager.getDefaultHost();
+            if (defaultHost == null) {
+                return false;
+            }
+            mUsingDefaultHost = true;
+            request.updateUrl(defaultHost);
+        }
+        currentRetryCount = 0;
+        rawCall = request.getRawCall();
+        if (canceled) {
+            rawCall.cancel();
+        }
+        return true;
     }
 
     /**

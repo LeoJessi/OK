@@ -20,6 +20,8 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
@@ -39,22 +41,16 @@ import top.jessi.okgo.request.PatchRequest;
 import top.jessi.okgo.request.PostRequest;
 import top.jessi.okgo.request.PutRequest;
 import top.jessi.okgo.request.TraceRequest;
+import top.jessi.okgo.host.HostManager;
 import top.jessi.okgo.utils.HttpUtils;
 import top.jessi.okgo.utils.ILog;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/1/12
- * 描    述：网络请求的入口类
- * 修订历史：
- * ================================================
  * 2024.06.17
  * 1.更换日志打印至ILog框架，更加灵活控制日志输出
  */
 public class OK {
-    public static final long DEFAULT_MILLISECONDS = 20000;      // 默认的超时时间
+    public static final long DEFAULT_MILLISECONDS = 15000;      // 默认的超时时间
     public static long REFRESH_TIME = 300;                      // 回调刷新时间（单位ms）
 
     private Application context;            // 全局上下文
@@ -96,10 +92,65 @@ public class OK {
     }
 
     /**
+     * 获取主机地址管理器
+     */
+    public static HostManager getHostManager() {
+        return HostManager.getInstance();
+    }
+
+    /**
+     * 添加主机地址（每次调用都是追加，首次调用同样适用）。
+     * <p>
+     * 首次调用：集合的最后一个元素作为默认地址（兜底，永不移除），其余元素作为故障转移池。
+     * 例如：addHosts([A, B, C]) => 默认地址 = C，故障转移池 = [A, B]。
+     * <p>
+     * 后续调用：新元素插入到故障转移池的头部（优先使用），默认地址保持不变。
+     * 例如：再次 addHosts([D, E]) => 故障转移池 = [D, E, A, B]，默认地址仍为 C。
+     * <p>
+     * 至少调用一次，否则 {@link #post()} 等无参请求会抛出异常。
+     */
+    public OK addHosts(Collection<String> hosts) {
+        getHostManager().addHosts(hosts);
+        return this;
+    }
+
+    /**
+     * 恢复主机地址池（清空池和默认地址后，重新调用 {@link #addHosts(Collection)}）
+     */
+    public OK resetHosts(Collection<String> hosts) {
+        getHostManager().reset(hosts);
+        return this;
+    }
+
+    /**
+     * 获取当前所有主机地址列表（故障转移池 + 默认地址）。
+     * <p>
+     * 顺序为：池中的地址（新 → 旧）在前，默认地址在最后。
+     * 例如：池 [A, B]，默认 C，则返回 [A, B, C]。未配置时返回空列表。
+     */
+    public List<String> getHosts() {
+        return getHostManager().getHosts();
+    }
+
+    /**
+     * get请求（不指定地址，使用 {@link HostManager} 中配置的地址）
+     */
+    public static <T> GetRequest<T> get() {
+        return new GetRequest<>(null);
+    }
+
+    /**
      * get请求
      */
     public static <T> GetRequest<T> get(String url) {
         return new GetRequest<>(url);
+    }
+
+    /**
+     * post请求（不指定地址，使用 {@link HostManager} 中配置的地址）
+     */
+    public static <T> PostRequest<T> post() {
+        return new PostRequest<>(null);
     }
 
     /**
@@ -110,10 +161,24 @@ public class OK {
     }
 
     /**
+     * put请求（不指定地址，使用 {@link HostManager} 中配置的地址）
+     */
+    public static <T> PutRequest<T> put() {
+        return new PutRequest<>(null);
+    }
+
+    /**
      * put请求
      */
     public static <T> PutRequest<T> put(String url) {
         return new PutRequest<>(url);
+    }
+
+    /**
+     * head请求（不指定地址，使用 {@link HostManager} 中配置的地址）
+     */
+    public static <T> HeadRequest<T> head() {
+        return new HeadRequest<>(null);
     }
 
     /**
@@ -124,10 +189,24 @@ public class OK {
     }
 
     /**
+     * delete请求（不指定地址，使用 {@link HostManager} 中配置的地址）
+     */
+    public static <T> DeleteRequest<T> delete() {
+        return new DeleteRequest<>(null);
+    }
+
+    /**
      * delete请求
      */
     public static <T> DeleteRequest<T> delete(String url) {
         return new DeleteRequest<>(url);
+    }
+
+    /**
+     * options请求（不指定地址，使用 {@link HostManager} 中配置的地址）
+     */
+    public static <T> OptionsRequest<T> options() {
+        return new OptionsRequest<>(null);
     }
 
     /**
@@ -138,10 +217,24 @@ public class OK {
     }
 
     /**
+     * patch请求（不指定地址，使用 {@link HostManager} 中配置的地址）
+     */
+    public static <T> PatchRequest<T> patch() {
+        return new PatchRequest<>(null);
+    }
+
+    /**
      * patch请求
      */
     public static <T> PatchRequest<T> patch(String url) {
         return new PatchRequest<>(url);
+    }
+
+    /**
+     * trace请求（不指定地址，使用 {@link HostManager} 中配置的地址）
+     */
+    public static <T> TraceRequest<T> trace() {
+        return new TraceRequest<>(null);
     }
 
     /**

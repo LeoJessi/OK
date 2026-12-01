@@ -54,6 +54,12 @@ public abstract class Request<T, R extends Request> implements Serializable {
 
     protected String url;
     protected String baseUrl;
+    /** url 是否来自主机池注入（true=池注入，可参与故障转移；false=用户指定，不参与） */
+    protected boolean mUrlFromPool;
+    /** 当前实际使用的主机地址（供故障转移移除） */
+    protected String mUsedHost;
+    /** 主机地址是否已注入 */
+    private boolean mHostInjected;
     protected transient OkHttpClient client;
     protected transient Object tag;
     protected int retryCount;
@@ -71,9 +77,26 @@ public abstract class Request<T, R extends Request> implements Serializable {
     protected transient ProgressRequestBody.UploadInterceptor uploadInterceptor;
 
     public Request(String url) {
-        this.url = url;
-        baseUrl = url;
         OK go = OK.getInstance();
+        if (url == null) {
+            // 未指定 url，必须使用主机池注入，若未配置则直接抛出异常
+            if (!go.getHostManager().isConfigured()) {
+                throw new IllegalStateException("Hosts 未配置，请先调用 OK.addHosts(...)");
+            }
+            String host = go.getHostManager().getHost();
+            if (host == null) {
+                throw new IllegalStateException("host is null, please call OK.addHosts(...) first");
+            }
+            mUrlFromPool = true;
+            this.url = host;
+            baseUrl = host;
+            this.mUsedHost = host;
+            mHostInjected = true;
+        } else {
+            mUrlFromPool = false;
+            this.url = url;
+            baseUrl = url;
+        }
         //默认添加 Accept-Language
         String acceptLanguage = HttpHeaders.getAcceptLanguage();
         if (!TextUtils.isEmpty(acceptLanguage)) headers(HttpHeaders.HEAD_KEY_ACCEPT_LANGUAGE, acceptLanguage);
@@ -288,6 +311,37 @@ public abstract class Request<T, R extends Request> implements Serializable {
         return baseUrl;
     }
 
+    /** url 是否来自主机池注入（true=可参与故障转移） */
+    public boolean isUrlFromPool() {
+        return mUrlFromPool;
+    }
+
+    /** 当前实际使用的主机地址（供故障转移移除） */
+    public String getUsedHost() {
+        return mUsedHost;
+    }
+
+    /** 更新请求地址（故障转移时由框架调用） */
+    public void updateUrl(String newUrl) {
+        this.url = newUrl;
+        this.baseUrl = newUrl;
+        this.mUsedHost = newUrl;
+        this.mHostInjected = true;
+    }
+
+    /** 构建请求前注入主机地址（仅对池注入的请求生效） */
+    private void injectHostIfNeeded() {
+        if (!mUrlFromPool || mHostInjected) return;
+        String host = OK.getInstance().getHostManager().getHost();
+        if (host == null) {
+            throw new IllegalStateException("host is null, please call OK.addHosts(...) first");
+        }
+        this.url = host;
+        this.baseUrl = host;
+        this.mUsedHost = host;
+        mHostInjected = true;
+    }
+
     public Object getTag() {
         return tag;
     }
@@ -338,6 +392,7 @@ public abstract class Request<T, R extends Request> implements Serializable {
     /** 获取okhttp的同步call对象 */
     public okhttp3.Call getRawCall() {
         //构建请求体，返回call对象
+        injectHostIfNeeded();
         RequestBody requestBody = generateRequestBody();
         if (requestBody != null) {
             ProgressRequestBody<T> progressRequestBody = new ProgressRequestBody<>(requestBody, callback);
