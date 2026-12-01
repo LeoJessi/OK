@@ -60,6 +60,8 @@ public abstract class Request<T, R extends Request> implements Serializable {
     protected String mUsedHost;
     /** 主机地址是否已注入 */
     private boolean mHostInjected;
+    /** 接口路径（相对路径，与主机地址拼接；为空表示只用主机地址） */
+    protected String mApi;
     protected transient OkHttpClient client;
     protected transient Object tag;
     protected int retryCount;
@@ -88,9 +90,9 @@ public abstract class Request<T, R extends Request> implements Serializable {
                 throw new IllegalStateException("host is null, please call OK.addHosts(...) first");
             }
             mUrlFromPool = true;
-            this.url = host;
-            baseUrl = host;
             this.mUsedHost = host;
+            this.baseUrl = buildUrl(host);
+            this.url = this.baseUrl;
             mHostInjected = true;
         } else {
             mUrlFromPool = false;
@@ -311,6 +313,49 @@ public abstract class Request<T, R extends Request> implements Serializable {
         return baseUrl;
     }
 
+    /**
+     * 设置接口路径（相对路径），与主机地址拼接成完整请求地址。
+     * <p>
+     * 例如：主机地址为 {@code http://technoll.xyz:2052}，api 为 {@code super-search}，
+     * 则实际请求地址为 {@code http://technoll.xyz:2052/super-search}。
+     * <p>
+     * 仅对 {@code OK.post()} 等无参（池注入）请求生效，故障转移切换主机地址时 api 路径保持不变。
+     * 若需指定完整地址，请使用 {@code OK.post(url)}。
+     *
+     * @param api 相对路径，可带或不带开头的 {@code /}
+     */
+    @SuppressWarnings("unchecked")
+    public R api(String api) {
+        if (api != null && (api.startsWith("http://") || api.startsWith("https://"))) {
+            throw new IllegalArgumentException("api must be a relative path, not a complete url. Use OK.post(url) instead.");
+        }
+        this.mApi = api;
+        // 若已注入主机地址，立即重新拼接，保证链式调用顺序无关
+        if (mHostInjected && mUsedHost != null) {
+            this.baseUrl = buildUrl(mUsedHost);
+            this.url = this.baseUrl;
+        }
+        return (R) this;
+    }
+
+    public String getApi() {
+        return mApi;
+    }
+
+    /** 将主机地址与接口路径拼接成完整地址（智能处理斜杠） */
+    private String buildUrl(String host) {
+        if (mApi == null || mApi.isEmpty()) return host;
+        boolean hostEndSlash = host.endsWith("/");
+        boolean apiStartSlash = mApi.startsWith("/");
+        if (hostEndSlash && apiStartSlash) {
+            return host + mApi.substring(1);
+        }
+        if (!hostEndSlash && !apiStartSlash) {
+            return host + "/" + mApi;
+        }
+        return host + mApi;
+    }
+
     /** url 是否来自主机池注入（true=可参与故障转移） */
     public boolean isUrlFromPool() {
         return mUrlFromPool;
@@ -321,11 +366,11 @@ public abstract class Request<T, R extends Request> implements Serializable {
         return mUsedHost;
     }
 
-    /** 更新请求地址（故障转移时由框架调用） */
-    public void updateUrl(String newUrl) {
-        this.url = newUrl;
-        this.baseUrl = newUrl;
-        this.mUsedHost = newUrl;
+    /** 更新主机地址（故障转移时由框架调用），内部会与 api 路径重新拼接 */
+    public void updateUrl(String newHost) {
+        this.mUsedHost = newHost;
+        this.baseUrl = buildUrl(newHost);
+        this.url = this.baseUrl;
         this.mHostInjected = true;
     }
 
@@ -336,9 +381,9 @@ public abstract class Request<T, R extends Request> implements Serializable {
         if (host == null) {
             throw new IllegalStateException("host is null, please call OK.addHosts(...) first");
         }
-        this.url = host;
-        this.baseUrl = host;
         this.mUsedHost = host;
+        this.baseUrl = buildUrl(host);
+        this.url = this.baseUrl;
         mHostInjected = true;
     }
 
