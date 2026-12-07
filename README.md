@@ -1,5 +1,11 @@
 # OK
-OKhttp网络请求框架
+感谢[OKGO](https://github.com/jeasonlzy/okhttp-OkGo)
+OKhttp网络请求框架、优化修改至OKGO
+
+## 文档
+
+- [上游 OKGo 文档与 Wiki 存档](docs/okgo-upstream/INDEX.md)：包含上游 README、Wiki 页面和已获取的图片。
+- [原中文说明](README_CN.md)
 
 #### 2026.12.01 - 1.4.0
 1. 增加多域名配置，内部实现故障转移与重试
