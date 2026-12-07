@@ -316,8 +316,8 @@ public abstract class Request<T, R extends Request> implements Serializable {
     /**
      * 设置接口路径（相对路径），与主机地址拼接成完整请求地址。
      * <p>
-     * 例如：主机地址为 {@code http://technoll.xyz:2052}，api 为 {@code super-search}，
-     * 则实际请求地址为 {@code http://technoll.xyz:2052/super-search}。
+     * 例如：主机地址为 {@code http://abc.xyz:1234}，api 为 {@code super-search}，
+     * 则实际请求地址为 {@code http://abc.xyz:1234/super-search}。
      * <p>
      * 仅对 {@code OK.post()} 等无参（池注入）请求生效，故障转移切换主机地址时 api 路径保持不变。
      * 若需指定完整地址，请使用 {@code OK.post(url)}。
