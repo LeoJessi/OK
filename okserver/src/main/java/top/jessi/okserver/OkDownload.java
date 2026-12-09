@@ -34,16 +34,9 @@ import top.jessi.okserver.download.DownloadThreadPool;
 import top.jessi.okserver.task.XExecutor;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/1/19
- * 描    述：全局的下载管理类
- * 修订历史：
+ * 全局的下载管理类
  *
  *     <service android:name="top.jessi.okserver.download.DownloadService"/>
- *
- * ================================================
  */
 public class OkDownload {
 

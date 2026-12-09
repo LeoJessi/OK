@@ -17,6 +17,7 @@ package top.jessi.okgo.adapter;
 
 import top.jessi.okgo.cache.CacheEntity;
 import top.jessi.okgo.cache.policy.CachePolicy;
+import top.jessi.okgo.cache.policy.BaseCachePolicy;
 import top.jessi.okgo.cache.policy.DefaultCachePolicy;
 import top.jessi.okgo.cache.policy.FirstCacheRequestPolicy;
 import top.jessi.okgo.cache.policy.NoCachePolicy;
@@ -28,36 +29,57 @@ import top.jessi.okgo.request.base.Request;
 import top.jessi.okgo.utils.HttpUtils;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/9/11
- * 描    述：带缓存的请求
- * 修订历史：
- * ================================================
+ * 带缓存的请求
  */
 public class CacheCall<T> implements Call<T> {
 
     private CachePolicy<T> policy = null;
     private Request<T, ? extends Request> request;
+    private final Callback<T> executionCallback;
 
     public CacheCall(Request<T, ? extends Request> request) {
+        this(request, null);
+    }
+
+    public CacheCall(Request<T, ? extends Request> request, Callback<T> executionCallback) {
         this.request = request;
+        this.executionCallback = executionCallback;
         this.policy = preparePolicy();
+        BaseCachePolicy<T> builtIn = builtInPolicy();
+        if (builtIn != null) builtIn.setExecutionCallback(executionCallback);
     }
 
     @Override
     public Response<T> execute() {
-        CacheEntity<T> cacheEntity = policy.prepareCache();
-        return policy.requestSync(cacheEntity);
+        BaseCachePolicy<T> builtIn = builtInPolicy();
+        if (builtIn != null) builtIn.beginLocalExecution();
+        try {
+            CacheEntity<T> cacheEntity = policy.prepareCache();
+            return policy.requestSync(cacheEntity);
+        } finally {
+            if (builtIn != null) builtIn.finishLocalPreparation();
+        }
     }
 
     @Override
     public void execute(Callback<T> callback) {
         HttpUtils.checkNotNull(callback, "callback == null");
 
-        CacheEntity<T> cacheEntity = policy.prepareCache();
-        policy.requestAsync(cacheEntity, callback);
+        BaseCachePolicy<T> builtIn = builtInPolicy();
+        if (builtIn != null) builtIn.beginLocalExecution();
+        try {
+            CacheEntity<T> cacheEntity = policy.prepareCache();
+            policy.requestAsync(cacheEntity, callback);
+        } catch (RuntimeException | Error failure) {
+            if (builtIn != null) builtIn.finishLocalPreparation();
+            throw failure;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private BaseCachePolicy<T> builtInPolicy() {
+        return request.getCachePolicy() == null && policy instanceof BaseCachePolicy
+                ? (BaseCachePolicy<T>) policy : null;
     }
 
     private CachePolicy<T> preparePolicy() {
@@ -103,7 +125,7 @@ public class CacheCall<T> implements Call<T> {
     @SuppressWarnings("CloneDoesntCallSuperClone")
     @Override
     public Call<T> clone() {
-        return new CacheCall<>(request);
+        return new CacheCall<>(request, executionCallback);
     }
 
     public Request getRequest() {

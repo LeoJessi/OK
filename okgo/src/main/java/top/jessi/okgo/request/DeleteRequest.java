@@ -20,15 +20,6 @@ import top.jessi.okgo.request.base.BodyRequest;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 
-/**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/1/16
- * 描    述：
- * 修订历史：
- * ================================================
- */
 public class DeleteRequest<T> extends BodyRequest<T, DeleteRequest<T>> {
 
     public DeleteRequest(String url) {

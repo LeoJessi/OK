@@ -23,13 +23,7 @@ import top.jessi.okserver.task.PriorityBlockingQueue;
 import top.jessi.okserver.task.XExecutor;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/1/19
- * 描    述：下载管理的线程池
- * 修订历史：
- * ================================================
+ * 下载管理的线程池
  */
 public class DownloadThreadPool {
     private static final int MAX_POOL_SIZE = 5;          //最大线程池的数量

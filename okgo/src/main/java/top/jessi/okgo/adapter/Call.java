@@ -20,13 +20,7 @@ import top.jessi.okgo.model.Response;
 import top.jessi.okgo.request.base.Request;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/9/11
- * 描    述：请求的包装类
- * 修订历史：
- * ================================================
+ * 请求的包装类
  */
 public interface Call<T> {
     /** 同步执行 */

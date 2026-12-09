@@ -16,13 +16,7 @@
 package top.jessi.okserver.task;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/1/19
- * 描    述：Runnable对象的优先级封装
- * 修订历史：
- * ================================================
+ * Runnable对象的优先级封装
  */
 public class PriorityRunnable extends PriorityObject<Runnable> implements Runnable {
 

@@ -24,15 +24,6 @@ import top.jessi.okgo.model.Response;
 import top.jessi.okgo.request.base.Request;
 import okhttp3.Call;
 
-/**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2017/5/25
- * 描    述：
- * 修订历史：
- * ================================================
- */
 public class DefaultCachePolicy<T> extends BaseCachePolicy<T> {
 
     public DefaultCachePolicy(Request<T, ? extends Request> request) {
@@ -41,22 +32,22 @@ public class DefaultCachePolicy<T> extends BaseCachePolicy<T> {
 
     @Override
     public void onSuccess(@NonNull final Response<T> success) {
-        runOnUiThread(new Runnable() {
+        runCallbackOnUiThread(new Runnable() {
             @Override
             public void run() {
                 mCallback.onSuccess(success);
-                mCallback.onFinish();
+                if (!isCanceled()) mCallback.onFinish();
             }
         });
     }
 
     @Override
     public void onError(@NonNull final Response<T> error) {
-        runOnUiThread(new Runnable() {
+        runCallbackOnUiThread(new Runnable() {
             @Override
             public void run() {
                 mCallback.onFailure(error);
-                mCallback.onFinish();
+                if (!isCanceled()) mCallback.onFinish();
             }
         });
     }
@@ -64,23 +55,24 @@ public class DefaultCachePolicy<T> extends BaseCachePolicy<T> {
     @Override
     public boolean onAnalysisResponse(final Call call, final okhttp3.Response response) {
         if (response.code() != 304) return false;
+        if (response.body() != null) response.body().close();
 
         if (cacheEntity == null) {
             final Response<T> error = Response.error(true, call, response, CacheException.NON_AND_304(request.getCacheKey()));
-            runOnUiThread(new Runnable() {
+            runCallbackOnUiThread(new Runnable() {
                 @Override
                 public void run() {
                     mCallback.onFailure(error);
-                    mCallback.onFinish();
+                    if (!isCanceled()) mCallback.onFinish();
                 }
             });
         } else {
             final Response<T> success = Response.success(true, cacheEntity.getData(), call, response);
-            runOnUiThread(new Runnable() {
+            runCallbackOnUiThread(new Runnable() {
                 @Override
                 public void run() {
                     mCallback.onCacheSuccess(success);
-                    mCallback.onFinish();
+                    if (!isCanceled()) mCallback.onFinish();
                 }
             });
         }
@@ -109,18 +101,21 @@ public class DefaultCachePolicy<T> extends BaseCachePolicy<T> {
     @Override
     public void requestAsync(CacheEntity<T> cacheEntity, Callback<T> callback) {
         mCallback = callback;
-        runOnUiThread(new Runnable() {
+        runRequestOnUiThread(new Runnable() {
             @Override
             public void run() {
                 mCallback.onStart(request);
+                if (isCanceled()) return;
 
                 try {
                     prepareRawCall();
                 } catch (Throwable throwable) {
+                    if (isCanceled()) return;
                     Response<T> error = Response.error(false, rawCall, null, throwable);
                     mCallback.onFailure(error);
                     return;
                 }
+                if (isCanceled()) return;
                 requestNetworkAsync();
             }
         });

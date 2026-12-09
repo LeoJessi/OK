@@ -34,13 +34,7 @@ import top.jessi.okgo.utils.IOUtils;
 import top.jessi.okgo.utils.OkLogger;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/1/12
- * 描    述：OkHttp拦截器，主要用于打印日志
- * 修订历史：
- * ================================================
+ * OkHttp拦截器，主要用于打印日志
  * 2024.06.17
  * 1.更换日志打印至ILog框架，更加灵活控制日志输出
  */
@@ -129,7 +123,9 @@ public class HttpLoggingInterceptor implements Interceptor {
 
                 log(" ");
                 if (logBody && hasRequestBody) {
-                    if (isPlaintext(requestBody.contentType())) {
+                    if (requestBody.isOneShot() || requestBody.isDuplex()) {
+                        log("\tbody: one-shot or duplex body, omitted!");
+                    } else if (isPlaintext(requestBody.contentType())) {
                         bodyToString(request);
                     } else {
                         log("\tbody: maybe [binary body], omitted!");

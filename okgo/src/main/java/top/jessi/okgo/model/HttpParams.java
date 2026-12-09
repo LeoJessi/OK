@@ -30,13 +30,7 @@ import top.jessi.okgo.utils.HttpUtils;
 import okhttp3.MediaType;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2015/10/9
- * 描    述：请求参数的包装类，支持一个key对应多个值
- * 修订历史：
- * ================================================
+ * 请求参数的包装类，支持一个key对应多个值
  */
 public class HttpParams implements Serializable {
     private static final long serialVersionUID = 7369819159227055048L;

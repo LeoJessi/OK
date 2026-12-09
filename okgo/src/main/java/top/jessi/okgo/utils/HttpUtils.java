@@ -37,33 +37,32 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 
-/**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：16/8/9
- * 描    述：
- * 修订历史：
- * ================================================
- */
 public class HttpUtils {
     /** 将传递进来的参数拼接成 url */
     public static String createUrlFromParams(String url, Map<String, List<String>> params) {
         try {
-            StringBuilder sb = new StringBuilder();
-            sb.append(url);
-            if (url.indexOf('&') > 0 || url.indexOf('?') > 0) sb.append("&");
-            else sb.append("?");
+            int fragmentIndex = url.indexOf('#');
+            String fragment = fragmentIndex < 0 ? "" : url.substring(fragmentIndex);
+            String address = fragmentIndex < 0 ? url : url.substring(0, fragmentIndex);
+            StringBuilder sb = new StringBuilder(address);
+            boolean hasQuery = address.indexOf('?') >= 0;
+            boolean appended = false;
             for (Map.Entry<String, List<String>> urlParams : params.entrySet()) {
                 List<String> urlValues = urlParams.getValue();
                 for (String value : urlValues) {
                     //对参数进行 utf-8 编码,防止头信息传中文
                     String urlValue = URLEncoder.encode(value, "UTF-8");
-                    sb.append(urlParams.getKey()).append("=").append(urlValue).append("&");
+                    if (!hasQuery) {
+                        sb.append('?');
+                        hasQuery = true;
+                    } else if (appended || (!address.endsWith("?") && !address.endsWith("&"))) {
+                        sb.append('&');
+                    }
+                    sb.append(urlParams.getKey()).append("=").append(urlValue);
+                    appended = true;
                 }
             }
-            sb.deleteCharAt(sb.length() - 1);
-            return sb.toString();
+            return sb.append(fragment).toString();
         } catch (UnsupportedEncodingException e) {
             OkLogger.printStackTrace(e);
         }

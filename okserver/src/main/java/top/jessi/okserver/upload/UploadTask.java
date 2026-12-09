@@ -31,16 +31,10 @@ import top.jessi.okgo.utils.HttpUtils;
 import top.jessi.okgo.utils.OkLogger;
 import top.jessi.okserver.OkUpload;
 import top.jessi.okserver.task.PriorityRunnable;
-import okhttp3.Call;
+import top.jessi.okgo.adapter.Call;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/1/26
- * 描    述：上传任务类
- * 修订历史：
- * ================================================
+ * 上传任务类
  */
 public class UploadTask<T> implements Runnable {
 
@@ -48,6 +42,10 @@ public class UploadTask<T> implements Runnable {
     public Map<Object, UploadListener<T>> listeners;
     private ThreadPoolExecutor executor;
     private PriorityRunnable priorityRunnable;
+    private volatile Call<T> activeCall;
+    private volatile boolean removed;
+    private long generation;
+    private final Object executionLock = new Object();
 
     public UploadTask(String tag, Request<T, ? extends Request> request) {
         HttpUtils.checkNotNull(tag, "tag == null");
@@ -111,14 +109,20 @@ public class UploadTask<T> implements Runnable {
         listeners.remove(tag);
     }
 
-    public UploadTask<T> start() {
+    public synchronized UploadTask<T> start() {
         if (OkUpload.getInstance().getTask(progress.tag) == null || UploadManager.getInstance().get(progress.tag) == null) {
             throw new IllegalStateException("you must call UploadTask#save() before UploadTask#start()！");
         }
         if (progress.status != Progress.WAITING && progress.status != Progress.LOADING) {
+            final long execution = ++generation;
             postOnStart(progress);
             postWaiting(progress);
-            priorityRunnable = new PriorityRunnable(progress.priority, this);
+            priorityRunnable = new PriorityRunnable(progress.priority, new Runnable() {
+                @Override
+                public void run() {
+                    runExecution(execution);
+                }
+            });
             executor.execute(priorityRunnable);
         } else {
             OkLogger.w("the task with tag " + progress.tag + " is already in the upload queue, current task status is " + progress.status);
@@ -126,7 +130,7 @@ public class UploadTask<T> implements Runnable {
         return this;
     }
 
-    public void restart() {
+    public synchronized void restart() {
         pause();
         progress.status = Progress.NONE;
         progress.currentSize = 0;
@@ -137,20 +141,24 @@ public class UploadTask<T> implements Runnable {
     }
 
     /** 暂停的方法 */
-    public void pause() {
+    public synchronized void pause() {
         executor.remove(priorityRunnable);
         if (progress.status == Progress.WAITING) {
+            generation++;
             postPause(progress);
         } else if (progress.status == Progress.LOADING) {
-            progress.speed = 0;
-            progress.status = Progress.PAUSE;
+            generation++;
+            Call<T> call = activeCall;
+            if (call != null) call.cancel();
+            postPause(progress);
         } else {
             OkLogger.w("only the task with status WAITING(1) or LOADING(2) can pause, current status is " + progress.status);
         }
     }
 
     /** 删除一个任务,会删除下载文件 */
-    public UploadTask<T> remove() {
+    public synchronized UploadTask<T> remove() {
+        removed = true;
         pause();
         UploadManager.getInstance().delete(progress.tag);
         //noinspection unchecked
@@ -161,43 +169,86 @@ public class UploadTask<T> implements Runnable {
 
     @Override
     public void run() {
-        progress.status = Progress.LOADING;
-        postLoading(progress);
-        final Response<T> response;
-        try {
-            //noinspection unchecked
-            Request<T, ? extends Request> request = (Request<T, ? extends Request>) progress.request;
-            final Call rawCall = request.getRawCall();
-            request.uploadInterceptor(new ProgressRequestBody.UploadInterceptor() {
-                @Override
-                public void uploadProgress(Progress innerProgress) {
-                    if (rawCall.isCanceled()) return;
-                    if (progress.status != Progress.LOADING) {
-                        rawCall.cancel();
-                        return;
-                    }
-                    progress.from(innerProgress);
-                    postLoading(progress);
-                }
-            });
-            response = request.adapt().execute();
-        } catch (Exception e) {
-            postOnError(progress, e);
-            return;
+        long execution;
+        synchronized (this) {
+            execution = generation;
         }
+        runExecution(execution);
+    }
 
-        if (response.isSuccessful()) {
-            postOnFinish(progress, response.body());
-        } else {
-            postOnError(progress, response.getException());
+    private void runExecution(final long execution) {
+        // 等待旧执行退出，避免两个 Call 竞争共享 Request 的上传拦截器。
+        synchronized (executionLock) {
+            final Call<T> call;
+            synchronized (this) {
+                if (removed || execution != generation || progress.status != Progress.WAITING) return;
+                progress.status = Progress.LOADING;
+                postLoading(progress);
+                //noinspection unchecked
+                Request<T, ? extends Request> request = (Request<T, ? extends Request>) progress.request;
+                try {
+                    call = request.adapt();
+                } catch (Exception e) {
+                    postOnError(progress, e);
+                    return;
+                }
+                activeCall = call;
+                request.uploadInterceptor(new ProgressRequestBody.UploadInterceptor() {
+                    @Override
+                    public void uploadProgress(Progress innerProgress) {
+                        synchronized (UploadTask.this) {
+                            if (removed || execution != generation || call.isCanceled()) return;
+                            progress.from(innerProgress);
+                            postLoading(progress);
+                        }
+                    }
+                });
+            }
+            Response<T> response = null;
+            Exception failure = null;
+            try {
+                response = call.execute();
+            } catch (Exception e) {
+                failure = e;
+            } finally {
+                synchronized (this) {
+                    if (activeCall == call) activeCall = null;
+                }
+            }
+            synchronized (this) {
+                if (removed || execution != generation) return;
+                if (failure != null) {
+                    postOnError(progress, failure);
+                } else if (response.isSuccessful()) {
+                    postOnFinish(progress, response.body());
+                } else {
+                    postOnError(progress, response.getException());
+                }
+            }
         }
+    }
+
+    private void postForGeneration(final Runnable runnable) {
+        final long postedGeneration;
+        synchronized (this) {
+            postedGeneration = generation;
+        }
+        HttpUtils.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                synchronized (UploadTask.this) {
+                    if (removed || generation != postedGeneration) return;
+                }
+                runnable.run();
+            }
+        });
     }
 
     private void postOnStart(final Progress progress) {
         progress.speed = 0;
         progress.status = Progress.NONE;
         updateDatabase(progress);
-        HttpUtils.runOnUiThread(new Runnable() {
+        postForGeneration(new Runnable() {
             @Override
             public void run() {
                 for (UploadListener<T> listener : listeners.values()) {
@@ -211,7 +262,7 @@ public class UploadTask<T> implements Runnable {
         progress.speed = 0;
         progress.status = Progress.WAITING;
         updateDatabase(progress);
-        HttpUtils.runOnUiThread(new Runnable() {
+        postForGeneration(new Runnable() {
             @Override
             public void run() {
                 for (UploadListener<T> listener : listeners.values()) {
@@ -225,7 +276,7 @@ public class UploadTask<T> implements Runnable {
         progress.speed = 0;
         progress.status = Progress.PAUSE;
         updateDatabase(progress);
-        HttpUtils.runOnUiThread(new Runnable() {
+        postForGeneration(new Runnable() {
             @Override
             public void run() {
                 for (UploadListener<T> listener : listeners.values()) {
@@ -237,7 +288,7 @@ public class UploadTask<T> implements Runnable {
 
     private void postLoading(final Progress progress) {
         updateDatabase(progress);
-        HttpUtils.runOnUiThread(new Runnable() {
+        postForGeneration(new Runnable() {
             @Override
             public void run() {
                 for (UploadListener<T> listener : listeners.values()) {
@@ -252,7 +303,7 @@ public class UploadTask<T> implements Runnable {
         progress.status = Progress.ERROR;
         progress.exception = throwable;
         updateDatabase(progress);
-        HttpUtils.runOnUiThread(new Runnable() {
+        postForGeneration(new Runnable() {
             @Override
             public void run() {
                 for (UploadListener<T> listener : listeners.values()) {
@@ -268,7 +319,7 @@ public class UploadTask<T> implements Runnable {
         progress.fraction = 1.0f;
         progress.status = Progress.FINISH;
         updateDatabase(progress);
-        HttpUtils.runOnUiThread(new Runnable() {
+        postForGeneration(new Runnable() {
             @Override
             public void run() {
                 for (UploadListener<T> listener : listeners.values()) {

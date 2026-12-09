@@ -29,27 +29,22 @@ import top.jessi.okgo.exception.HttpException;
 import top.jessi.okgo.host.HostManager;
 import top.jessi.okgo.model.Response;
 import top.jessi.okgo.request.base.Request;
+import top.jessi.okgo.request.base.LocalHostFailover;
 import top.jessi.okgo.utils.HeaderParser;
 import top.jessi.okgo.utils.HttpUtils;
 import okhttp3.Call;
 import okhttp3.Headers;
 
-/**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2017/5/25
- * 描    述：
- * 修订历史：
- * ================================================
- */
 public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
 
     protected Request<T, ? extends Request> request;
     protected volatile boolean canceled;
     protected volatile int currentRetryCount = 0;
     protected boolean executed;
-    protected Call rawCall;
+    protected volatile Call rawCall;
+    private LocalHostFailover localFailover;
+    private LocalHostFailover.Pending pendingExecution;
+    private Callback<T> executionCallback;
     protected Callback<T> mCallback;
     protected CacheEntity<T> cacheEntity;
     /** 是否已切换到默认主机地址（终结状态，不再转移） */
@@ -57,6 +52,52 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
 
     public BaseCachePolicy(Request<T, ? extends Request> request) {
         this.request = request;
+    }
+
+    public void setExecutionCallback(Callback<T> callback) {
+        executionCallback = callback;
+    }
+
+    public synchronized void beginLocalExecution() {
+        if (pendingExecution == null && !request.getLocalHosts().isEmpty()) {
+            pendingExecution = LocalHostFailover.registerPending(request.getEffectiveClient(), request.getTag(),
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            BaseCachePolicy.this.cancel();
+                        }
+                    });
+        }
+    }
+
+    public synchronized void finishLocalPreparation() {
+        if (pendingExecution != null) {
+            pendingExecution.close();
+            pendingExecution = null;
+        }
+    }
+
+    protected void runRequestOnUiThread(final Runnable runnable) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (isCanceled()) return;
+                    runnable.run();
+                } finally {
+                    finishLocalPreparation();
+                }
+            }
+        });
+    }
+
+    protected void runCallbackOnUiThread(final Runnable runnable) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (!isCanceled()) runnable.run();
+            }
+        });
     }
 
     @Override
@@ -84,7 +125,9 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
             }
         }
 
-        if (cacheEntity == null || cacheEntity.isExpire() || cacheEntity.getData() == null || cacheEntity.getResponseHeaders() == null) {
+        // DEFAULT 模式下过期数据仍可用于条件请求的 304 验证，不能提前丢弃。
+        if (cacheEntity == null || (cacheEntity.isExpire() && cacheMode != CacheMode.DEFAULT)
+                || cacheEntity.getData() == null || cacheEntity.getResponseHeaders() == null) {
             cacheEntity = null;
         }
         return cacheEntity;
@@ -94,12 +137,27 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
     public synchronized Call prepareRawCall() throws Throwable {
         if (executed) throw HttpException.COMMON("Already executed!");
         executed = true;
-        rawCall = request.getRawCall();
+        rawCall = request.getRawCall(executionCallback);
         if (canceled) rawCall.cancel();
         return rawCall;
     }
 
+    private synchronized void prepareLocalFailover() {
+        if (localFailover == null && !request.getLocalHosts().isEmpty()) {
+            localFailover = request.newLocalHostFailover(rawCall);
+            if (canceled || rawCall.isCanceled()) localFailover.cancel();
+        }
+    }
+
     protected Response<T> requestNetworkSync() {
+        prepareLocalFailover();
+        if (localFailover != null) {
+            try {
+                return requestLocalNetworkSync();
+            } finally {
+                localFailover.close();
+            }
+        }
         try {
             okhttp3.Response response = rawCall.execute();
             int responseCode = response.code();
@@ -109,14 +167,21 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
                 return Response.error(false, rawCall, response, HttpException.NET_ERROR());
             }
 
-            T body = request.getConverter().convertResponse(response);
+            if (responseCode == 304 && request.getCacheMode() == CacheMode.DEFAULT) {
+                if (response.body() != null) response.body().close();
+                return Response.success(false, null, rawCall, response);
+            }
+            T body = request.getConverter(executionCallback).convertResponse(response);
             //save cache when request is successful
             saveCache(response.headers(), body);
             return Response.success(false, body, rawCall, response);
         } catch (Throwable throwable) {
+            if (canceled || rawCall.isCanceled() || !LocalHostFailover.canReplay(rawCall)) {
+                return Response.error(false, rawCall, null, throwable);
+            }
             if (throwable instanceof SocketTimeoutException && currentRetryCount < request.getRetryCount()) {
                 currentRetryCount++;
-                rawCall = request.getRawCall();
+                rawCall = request.getRawCall(executionCallback);
                 if (canceled) {
                     rawCall.cancel();
                 } else {
@@ -130,14 +195,76 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
         }
     }
 
+    private Response<T> requestLocalNetworkSync() {
+        while (true) {
+            Call call = rawCall;
+            final okhttp3.Response response;
+            try {
+                response = call.execute();
+            } catch (IOException e) {
+                if (advanceLocal(call, e)) continue;
+                return Response.error(false, call, null, e);
+            } catch (Throwable e) {
+                return Response.error(false, call, null, e);
+            }
+            try {
+                int code = response.code();
+                if (code == 404 || code >= 500) {
+                    return Response.error(false, call, response, HttpException.NET_ERROR());
+                }
+                if (code == 304 && request.getCacheMode() == CacheMode.DEFAULT) {
+                    if (response.body() != null) response.body().close();
+                    return Response.success(false, null, call, response);
+                }
+                T body = request.getConverter(executionCallback).convertResponse(response);
+                saveCache(response.headers(), body);
+                return Response.success(false, body, call, response);
+            } catch (Throwable e) {
+                return Response.error(false, call, response, e);
+            }
+        }
+    }
+
+    private synchronized boolean advanceLocal(Call failed, IOException error) {
+        if (canceled || failed.isCanceled()) return false;
+        Call next = localFailover.next(failed, error);
+        if (next == null) return false;
+        rawCall = next;
+        return true;
+    }
+
     protected void requestNetworkAsync() {
-        rawCall.enqueue(new okhttp3.Callback() {
+        prepareLocalFailover();
+        okhttp3.Callback networkCallback = new okhttp3.Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
+                if (localFailover != null) {
+                    synchronized (BaseCachePolicy.this) {
+                        if (advanceLocal(call, e)) {
+                            try {
+                                rawCall.enqueue(this);
+                            } catch (RuntimeException | Error failure) {
+                                localFailover.close();
+                                throw failure;
+                            }
+                            return;
+                        }
+                    }
+                    localFailover.close();
+                    if (!canceled && !call.isCanceled()) {
+                        onError(Response.error(false, call, null, e));
+                    }
+                    return;
+                }
+                if (canceled || call.isCanceled()) return;
+                if (!LocalHostFailover.canReplay(call)) {
+                    onError(Response.error(false, call, null, e));
+                    return;
+                }
                 if (e instanceof SocketTimeoutException && currentRetryCount < request.getRetryCount()) {
                     //retry when timeout
                     currentRetryCount++;
-                    rawCall = request.getRawCall();
+                    rawCall = request.getRawCall(executionCallback);
                     if (canceled) {
                         rawCall.cancel();
                     } else {
@@ -162,6 +289,11 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
 
             @Override
             public void onResponse(Call call, okhttp3.Response response) throws IOException {
+                if (localFailover != null) localFailover.close();
+                if (isCanceled() || call.isCanceled()) {
+                    if (response.body() != null) response.body().close();
+                    return;
+                }
                 int responseCode = response.code();
 
                 //network error
@@ -174,7 +306,7 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
                 if (onAnalysisResponse(call, response)) return;
 
                 try {
-                    T body = request.getConverter().convertResponse(response);
+                    T body = request.getConverter(executionCallback).convertResponse(response);
                     //save cache when request is successful
                     saveCache(response.headers(), body);
                     Response<T> success = Response.success(false, body, call, response);
@@ -184,7 +316,13 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
                     onError(error);
                 }
             }
-        });
+        };
+        try {
+            rawCall.enqueue(networkCallback);
+        } catch (RuntimeException | Error failure) {
+            if (localFailover != null) localFailover.close();
+            throw failure;
+        }
     }
 
     /**
@@ -218,7 +356,7 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
             request.updateUrl(defaultHost);
         }
         currentRetryCount = 0;
-        rawCall = request.getRawCall();
+        rawCall = request.getRawCall(executionCallback);
         if (canceled) {
             rawCall.cancel();
         }
@@ -255,11 +393,13 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
     }
 
     @Override
-    public void cancel() {
+    public synchronized void cancel() {
         canceled = true;
+        if (localFailover != null) localFailover.cancel();
         if (rawCall != null) {
             rawCall.cancel();
         }
+        finishLocalPreparation();
     }
 
     @Override

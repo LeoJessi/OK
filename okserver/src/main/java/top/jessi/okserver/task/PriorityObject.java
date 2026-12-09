@@ -16,13 +16,7 @@
 package top.jessi.okserver.task;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/1/19
- * 描    述：具有优先级对象的公共类
- * 修订历史：
- * ================================================
+ * 具有优先级对象的公共类
  */
 public class PriorityObject<E> {
 

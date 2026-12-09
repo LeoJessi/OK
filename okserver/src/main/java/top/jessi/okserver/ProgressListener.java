@@ -17,15 +17,6 @@ package top.jessi.okserver;
 
 import top.jessi.okgo.model.Progress;
 
-/**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2017/6/4
- * 描    述：
- * 修订历史：
- * ================================================
- */
 public interface ProgressListener<T> {
     /** 成功添加任务的回调 */
     void onStart(Progress progress);

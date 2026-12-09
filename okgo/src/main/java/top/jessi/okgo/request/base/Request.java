@@ -21,6 +21,13 @@ import java.io.IOException;
 import java.io.Serializable;
 import java.util.List;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import top.jessi.okgo.OK;
 import top.jessi.okgo.adapter.AdapterParam;
@@ -37,23 +44,19 @@ import top.jessi.okgo.model.HttpMethod;
 import top.jessi.okgo.model.HttpParams;
 import top.jessi.okgo.utils.HttpUtils;
 import okhttp3.OkHttpClient;
+import okhttp3.HttpUrl;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/1/12
- * 描    述：所有请求的基类，其中泛型 R 主要用于属性设置方法后，返回对应的子类型，以便于实现链式调用
- * 修订历史：
- * ================================================
+ * 所有请求的基类，其中泛型 R 主要用于属性设置方法后，返回对应的子类型，以便于实现链式调用
  */
 public abstract class Request<T, R extends Request> implements Serializable {
     private static final long serialVersionUID = -7174118653689916252L;
 
     protected String url;
     protected String baseUrl;
+    private List<String> localHosts = new ArrayList<>();
     /** url 是否来自主机池注入（true=池注入，可参与故障转移；false=用户指定，不参与） */
     protected boolean mUrlFromPool;
     /** 当前实际使用的主机地址（供故障转移移除） */
@@ -112,6 +115,70 @@ public abstract class Request<T, R extends Request> implements Serializable {
         retryCount = go.getRetryCount();
         cacheMode = go.getCacheMode();
         cacheTime = go.getCacheTime();
+    }
+
+    /**
+     * 为显式 URL 配置请求专属的备用主机，按添加顺序尝试。
+     * 主机仅允许包含 HTTP(S) 协议、主机和可选端口；禁止 HTTPS 降级。
+     * 网络失败时可能重复发送请求，调用方须确保业务支持幂等。
+     * 切换主机时移除显式 Host、Authorization、Proxy-Authorization 和 Cookie 请求头；
+     * CookieJar、拦截器及 TLS 配置仍由 OkHttpClient 决定。
+     * 自定义 Call 或 CachePolicy 需要自行实现故障转移。
+     * 请求执行期间，可通过适配后的 Call 取消，也可通过匹配客户端的
+     * OK.cancelTag 或 OK.cancelAll 取消整个备用主机切换过程。
+     * 请在执行前完成主机、客户端和 tag 配置，不要在执行期间修改。
+     */
+    @SuppressWarnings("unchecked")
+    public synchronized R addHosts(Collection<String> hosts) {
+        if (mUrlFromPool) throw new IllegalStateException("local hosts require an explicit URL");
+        if (hosts == null) throw new IllegalArgumentException("hosts == null");
+        HttpUrl primary = HttpUrl.parse(baseUrl);
+        final URI primaryUri;
+        try {
+            primaryUri = new URI(baseUrl);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("invalid primary URL", e);
+        }
+        if (primary == null || !primary.username().isEmpty() || !primary.password().isEmpty()
+                || primaryUri.getRawUserInfo() != null || primary.fragment() != null) {
+            throw new IllegalArgumentException("invalid primary URL");
+        }
+        LinkedHashSet<String> unique = new LinkedHashSet<>(localHosts == null ? new ArrayList<String>() : localHosts);
+        String primaryOrigin = primary.newBuilder().encodedPath("/").query(null).fragment(null).build().toString();
+        for (String value : hosts) {
+            if (value == null) throw new IllegalArgumentException("host == null");
+            final URI uri;
+            try {
+                uri = new URI(value);
+            } catch (URISyntaxException e) {
+                throw new IllegalArgumentException("invalid host: " + value, e);
+            }
+            HttpUrl host = HttpUrl.parse(value);
+            String path = uri.getRawPath();
+            if (host == null || uri.getRawUserInfo() != null || uri.getRawQuery() != null
+                    || uri.getRawFragment() != null || (path != null && !path.isEmpty() && !path.equals("/"))) {
+                throw new IllegalArgumentException("host must contain only scheme, host and port: " + value);
+            }
+            if (primary.isHttps() && !host.isHttps()) {
+                throw new IllegalArgumentException("HTTPS to HTTP failover is not allowed");
+            }
+            String origin = host.newBuilder().encodedPath("/").query(null).fragment(null).build().toString();
+            if (!origin.equals(primaryOrigin)) unique.add(origin);
+        }
+        localHosts = new ArrayList<>(unique);
+        return (R) this;
+    }
+
+    public synchronized List<String> getLocalHosts() {
+        return localHosts == null ? new ArrayList<>() : new ArrayList<>(localHosts);
+    }
+
+    public LocalHostFailover newLocalHostFailover(okhttp3.Call initialCall) {
+        return new LocalHostFailover(client, initialCall, getLocalHosts(), retryCount);
+    }
+
+    public synchronized OkHttpClient getEffectiveClient() {
+        return client != null ? client : OK.getInstance().getOkHttpClient();
     }
 
     @SuppressWarnings("unchecked")
@@ -415,15 +482,25 @@ public abstract class Request<T, R extends Request> implements Serializable {
         return mRequest;
     }
 
-    public void setCallback(Callback<T> callback) {
+    public synchronized void setCallback(Callback<T> callback) {
         this.callback = callback;
     }
 
     public Converter<T> getConverter() {
-        // converter 优先级高于 callback
-        if (converter == null) converter = callback;
-        HttpUtils.checkNotNull(converter, "converter == null, do you forget to call Request#converter(Converter<T>) ?");
-        return converter;
+        Converter<T> result = converter != null ? converter : callback;
+        return HttpUtils.checkNotNull(result, "converter == null, do you forget to call Request#converter(Converter<T>) ?");
+    }
+
+    /** 获取本次执行的转换器，同时保留子类对无参 getConverter() 的覆盖。 */
+    public synchronized Converter<T> getConverter(Callback<T> executionCallback) {
+        if (executionCallback == null) return getConverter();
+        Callback<T> previous = callback;
+        callback = executionCallback;
+        try {
+            return getConverter();
+        } finally {
+            callback = previous;
+        }
     }
 
     public abstract HttpMethod getMethod();
@@ -435,7 +512,7 @@ public abstract class Request<T, R extends Request> implements Serializable {
     public abstract okhttp3.Request generateRequest(RequestBody requestBody);
 
     /** 获取okhttp的同步call对象 */
-    public okhttp3.Call getRawCall() {
+    public synchronized okhttp3.Call getRawCall() {
         //构建请求体，返回call对象
         injectHostIfNeeded();
         RequestBody requestBody = generateRequestBody();
@@ -448,6 +525,18 @@ public abstract class Request<T, R extends Request> implements Serializable {
         }
         if (client == null) client = OK.getInstance().getOkHttpClient();
         return client.newCall(mRequest);
+    }
+
+    /** 按当前执行的回调构建请求，同时保留子类对 getRawCall() 的覆盖。 */
+    public synchronized okhttp3.Call getRawCall(Callback<T> executionCallback) {
+        if (executionCallback == null) return getRawCall();
+        Callback<T> previous = callback;
+        callback = executionCallback;
+        try {
+            return getRawCall();
+        } finally {
+            callback = previous;
+        }
     }
 
     /** Rx支持，获取同步call对象 */
@@ -479,15 +568,47 @@ public abstract class Request<T, R extends Request> implements Serializable {
 
     /** 普通调用，阻塞方法，同步请求执行 */
     public Response execute() throws IOException {
-        return getRawCall().execute();
+        List<String> hosts = getLocalHosts();
+        if (hosts.isEmpty()) return getRawCall().execute();
+        final AtomicBoolean canceled = new AtomicBoolean();
+        final AtomicReference<LocalHostFailover> active = new AtomicReference<>();
+        LocalHostFailover.Pending pending = LocalHostFailover.registerPending(getEffectiveClient(), getTag(),
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        canceled.set(true);
+                        LocalHostFailover execution = active.get();
+                        if (execution != null) execution.cancel();
+                    }
+                });
+        LocalHostFailover failover = null;
+        try {
+            okhttp3.Call raw = getRawCall();
+            failover = new LocalHostFailover(client, raw, hosts, retryCount);
+            active.set(failover);
+            if (canceled.get()) failover.cancel();
+            pending.close();
+            while (true) {
+                try {
+                    return raw.execute();
+                } catch (IOException e) {
+                    okhttp3.Call next = failover.next(raw, e);
+                    if (next == null) throw e;
+                    raw = next;
+                }
+            }
+        } finally {
+            pending.close();
+            if (failover != null) failover.close();
+        }
     }
 
     /** 非阻塞方法，异步请求，但是回调在子线程中执行 */
     public void execute(Callback<T> callback) {
         HttpUtils.checkNotNull(callback, "callback == null");
 
-        this.callback = callback;
-        Call<T> call = adapt();
-        call.execute(callback);
+        setCallback(callback);
+        Call<T> execution = call == null ? new CacheCall<>(this, callback) : call;
+        execution.execute(callback);
     }
 }

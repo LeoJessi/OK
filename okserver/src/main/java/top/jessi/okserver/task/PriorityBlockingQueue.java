@@ -28,13 +28,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import top.jessi.okgo.model.Priority;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/1/19
- * 描    述：带有优先级的阻塞队列
- * 修订历史：
- * ================================================
+ * 带有优先级的阻塞队列
  */
 public class PriorityBlockingQueue<E> extends AbstractQueue<E> implements BlockingQueue<E>, java.io.Serializable {
     private static final long serialVersionUID = -6903933977591709194L;

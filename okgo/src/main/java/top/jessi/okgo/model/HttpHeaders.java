@@ -38,13 +38,7 @@ import top.jessi.okgo.OkHttp;
 import top.jessi.okgo.utils.OkLogger;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2015/10/10
- * 描    述：请求头的包装类
- * 修订历史：
- * ================================================
+ * 请求头的包装类
  */
 public class HttpHeaders implements Serializable {
     private static final long serialVersionUID = 8458647755751403873L;

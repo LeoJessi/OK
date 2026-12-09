@@ -32,13 +32,7 @@ import okhttp3.Cookie;
 import okhttp3.HttpUrl;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：2016/1/14
- * 描    述：使用 SharedPreferences 持久化存储 cookie
- * 修订历史：
- * ================================================
+ * 使用 SharedPreferences 持久化存储 cookie
  */
 public class SPCookieStore implements CookieStore {
 

@@ -41,6 +41,7 @@ import top.jessi.okgo.request.PatchRequest;
 import top.jessi.okgo.request.PostRequest;
 import top.jessi.okgo.request.PutRequest;
 import top.jessi.okgo.request.TraceRequest;
+import top.jessi.okgo.request.base.LocalHostFailover;
 import top.jessi.okgo.host.HostManager;
 import top.jessi.okgo.utils.HttpUtils;
 import top.jessi.okgo.utils.ILog;
@@ -374,6 +375,7 @@ public class OK {
      */
     public void cancelTag(Object tag) {
         if (tag == null) return;
+        LocalHostFailover.cancel(getOkHttpClient(), tag, false);
         for (Call call : getOkHttpClient().dispatcher().queuedCalls()) {
             if (tag.equals(call.request().tag())) {
                 call.cancel();
@@ -391,6 +393,7 @@ public class OK {
      */
     public static void cancelTag(OkHttpClient client, Object tag) {
         if (client == null || tag == null) return;
+        LocalHostFailover.cancel(client, tag, false);
         for (Call call : client.dispatcher().queuedCalls()) {
             if (tag.equals(call.request().tag())) {
                 call.cancel();
@@ -407,6 +410,7 @@ public class OK {
      * 取消所有请求请求
      */
     public void cancelAll() {
+        LocalHostFailover.cancel(getOkHttpClient(), null, true);
         for (Call call : getOkHttpClient().dispatcher().queuedCalls()) {
             call.cancel();
         }
@@ -420,6 +424,7 @@ public class OK {
      */
     public static void cancelAll(OkHttpClient client) {
         if (client == null) return;
+        LocalHostFailover.cancel(client, null, true);
         for (Call call : client.dispatcher().queuedCalls()) {
             call.cancel();
         }

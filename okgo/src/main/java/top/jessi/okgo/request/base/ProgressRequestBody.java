@@ -22,6 +22,7 @@ import top.jessi.okgo.model.Progress;
 import top.jessi.okgo.utils.HttpUtils;
 import top.jessi.okgo.utils.OkLogger;
 import okhttp3.MediaType;
+import okhttp3.MultipartBody;
 import okhttp3.RequestBody;
 import okio.Buffer;
 import okio.BufferedSink;
@@ -30,13 +31,7 @@ import okio.Okio;
 import okio.Sink;
 
 /**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：16/9/11
- * 描    述：包装的请求体，处理进度，可以处理任何的 RequestBody，
- * 修订历史：
- * ================================================
+ * 包装的请求体，处理进度，可以处理任何的 RequestBody，
  */
 public class ProgressRequestBody<T> extends RequestBody {
 
@@ -53,6 +48,26 @@ public class ProgressRequestBody<T> extends RequestBody {
     @Override
     public MediaType contentType() {
         return requestBody.contentType();
+    }
+
+    @Override
+    public boolean isOneShot() {
+        return containsNonReplayableBody(requestBody);
+    }
+
+    @Override
+    public boolean isDuplex() {
+        return requestBody.isDuplex();
+    }
+
+    private static boolean containsNonReplayableBody(RequestBody body) {
+        if (body.isOneShot() || body.isDuplex()) return true;
+        if (body instanceof MultipartBody) {
+            for (MultipartBody.Part part : ((MultipartBody) body).parts()) {
+                if (containsNonReplayableBody(part.body())) return true;
+            }
+        }
+        return false;
     }
 
     /** 重写调用实际的响应体的contentLength */

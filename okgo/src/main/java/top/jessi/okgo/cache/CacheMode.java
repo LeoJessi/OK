@@ -15,15 +15,6 @@
  */
 package top.jessi.okgo.cache;
 
-/**
- * ================================================
- * 作    者：jeasonlzy（廖子尧）Github地址：https://github.com/jeasonlzy
- * 版    本：1.0
- * 创建日期：16/9/11
- * 描    述：
- * 修订历史：
- * ================================================
- */
 public enum CacheMode {
     /** 按照HTTP协议的默认缓存规则，例如有304响应头时缓存 */
     DEFAULT,
