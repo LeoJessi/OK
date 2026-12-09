@@ -38,6 +38,7 @@ import top.jessi.okgo.cache.CacheEntity;
 import top.jessi.okgo.cache.CacheMode;
 import top.jessi.okgo.cache.policy.CachePolicy;
 import top.jessi.okgo.callback.Callback;
+import top.jessi.okgo.callback.FileCallback;
 import top.jessi.okgo.convert.Converter;
 import top.jessi.okgo.model.HttpHeaders;
 import top.jessi.okgo.model.HttpMethod;
@@ -606,6 +607,16 @@ public abstract class Request<T, R extends Request> implements Serializable {
     /** 非阻塞方法，异步请求，但是回调在子线程中执行 */
     public void execute(Callback<T> callback) {
         HttpUtils.checkNotNull(callback, "callback == null");
+
+        Callback<?> callbackView = callback;
+        if (callbackView instanceof FileCallback && ((FileCallback) callbackView).hasChecksum()) {
+            if (getConverter(callback) != callback) {
+                throw new IllegalStateException("checksum FileCallback cannot use a different converter");
+            }
+            if (cacheMode != CacheMode.NO_CACHE || cachePolicy != null || call != null) {
+                throw new IllegalStateException("checksum FileCallback requires NO_CACHE and the default call and cache policy");
+            }
+        }
 
         setCallback(callback);
         Call<T> execution = call == null ? new CacheCall<>(this, callback) : call;

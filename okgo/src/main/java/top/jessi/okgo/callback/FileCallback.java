@@ -18,6 +18,7 @@ package top.jessi.okgo.callback;
 import java.io.File;
 
 import top.jessi.okgo.convert.FileConvert;
+import top.jessi.okgo.model.ChecksumAlgorithm;
 import okhttp3.Response;
 
 /**
@@ -40,10 +41,33 @@ public abstract class FileCallback extends AbsCallback<File> {
         convert.setCallback(this);
     }
 
+    /** 下载完成后校验 MD5，摘要必须是 32 位十六进制字符串。 */
+    public FileCallback(String destFileDir, String destFileName, String md5) {
+        this(destFileDir, destFileName, ChecksumAlgorithm.MD5, md5);
+    }
+
+    /**
+     * 下载完成后校验指定摘要；校验失败时不会覆盖已有目标文件。
+     * 使用 Request.execute(callback) 时，须使用 NO_CACHE、默认 Call 和缓存策略，
+     * 且不能另设转换器，以确保文件转换过程不会被绕过。
+     */
+    public FileCallback(String destFileDir, String destFileName,
+                        ChecksumAlgorithm algorithm, String expectedChecksum) {
+        convert = new FileConvert(destFileDir, destFileName, algorithm, expectedChecksum);
+        convert.setCallback(this);
+    }
+
+    /** 是否启用了下载文件摘要校验。 */
+    public final boolean hasChecksum() {
+        return convert.hasChecksum();
+    }
+
     @Override
     public File convertResponse(Response response) throws Throwable {
-        File file = convert.convertResponse(response);
-        response.close();
-        return file;
+        try {
+            return convert.convertResponse(response);
+        } finally {
+            response.close();
+        }
     }
 }
