@@ -54,6 +54,7 @@ import okhttp3.Response;
  */
 public abstract class Request<T, R extends Request> implements Serializable {
     private static final long serialVersionUID = -7174118653689916252L;
+    private static final long DEFAULT_DOWNLOAD_RETRY_DELAY_MILLIS = 2000L;
 
     protected String url;
     protected String baseUrl;
@@ -69,6 +70,7 @@ public abstract class Request<T, R extends Request> implements Serializable {
     protected transient OkHttpClient client;
     protected transient Object tag;
     protected int retryCount;
+    private Long downloadRetryDelayMillis;
     protected CacheMode cacheMode;
     protected String cacheKey;
     protected long cacheTime;                           //默认缓存的超时时间
@@ -188,10 +190,19 @@ public abstract class Request<T, R extends Request> implements Serializable {
         return (R) this;
     }
 
+    /** 设置超时重试次数。异步 GET 文件下载的临时网络故障也共用该次数。 */
     @SuppressWarnings("unchecked")
     public R retryCount(int retryCount) {
         if (retryCount < 0) throw new IllegalArgumentException("retryCount must > 0");
         this.retryCount = retryCount;
+        return (R) this;
+    }
+
+    /** 异步 GET 文件下载的重试等待时间，单位为毫秒，默认 2000，传 0 时不等待。 */
+    @SuppressWarnings("unchecked")
+    public R downloadRetryDelay(long delayMillis) {
+        if (delayMillis < 0) throw new IllegalArgumentException("download retry delay must be >= 0");
+        downloadRetryDelayMillis = delayMillis;
         return (R) this;
     }
 
@@ -479,6 +490,10 @@ public abstract class Request<T, R extends Request> implements Serializable {
         return retryCount;
     }
 
+    public long getDownloadRetryDelayMillis() {
+        return downloadRetryDelayMillis == null ? DEFAULT_DOWNLOAD_RETRY_DELAY_MILLIS : downloadRetryDelayMillis;
+    }
+
     public okhttp3.Request getRequest() {
         return mRequest;
     }
@@ -523,6 +538,11 @@ public abstract class Request<T, R extends Request> implements Serializable {
             mRequest = generateRequest(progressRequestBody);
         } else {
             mRequest = generateRequest(null);
+        }
+        Callback<?> callbackView = callback;
+        if (callbackView instanceof FileCallback && "GET".equals(mRequest.method())
+                && (converter == null || converter == callbackView)) {
+            mRequest = mRequest.newBuilder().tag(FileCallback.class, (FileCallback) callbackView).build();
         }
         if (client == null) client = OK.getInstance().getOkHttpClient();
         return client.newCall(mRequest);

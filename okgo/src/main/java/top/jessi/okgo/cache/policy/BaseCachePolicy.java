@@ -16,15 +16,22 @@
 package top.jessi.okgo.cache.policy;
 
 import android.graphics.Bitmap;
+import android.os.SystemClock;
 
+import java.io.EOFException;
 import java.io.IOException;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 
 import top.jessi.okgo.OK;
 import top.jessi.okgo.cache.CacheEntity;
 import top.jessi.okgo.cache.CacheMode;
 import top.jessi.okgo.callback.Callback;
+import top.jessi.okgo.callback.FileCallback;
+import top.jessi.okgo.convert.Converter;
 import top.jessi.okgo.db.CacheManager;
+import top.jessi.okgo.exception.DownloadReadException;
 import top.jessi.okgo.exception.HttpException;
 import top.jessi.okgo.host.HostManager;
 import top.jessi.okgo.model.Response;
@@ -44,6 +51,8 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
     protected volatile Call rawCall;
     private LocalHostFailover localFailover;
     private LocalHostFailover.Pending pendingExecution;
+    private LocalHostFailover.Pending downloadExecution;
+    private Runnable pendingDownloadRetry;
     private Callback<T> executionCallback;
     protected Callback<T> mCallback;
     protected CacheEntity<T> cacheEntity;
@@ -233,94 +242,153 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
         return true;
     }
 
+    private static boolean isTransientConnectionFailure(IOException error) {
+        return error instanceof SocketTimeoutException || error instanceof SocketException
+                || error instanceof UnknownHostException || error instanceof EOFException
+                || error.getCause() instanceof EOFException;
+    }
+
+    protected synchronized void beginDownloadExecution() {
+        if (isCanceled() || downloadExecution != null) return;
+        // 本地校验及等待重试时仍允许通过 tag 或 cancelAll 取消。
+        downloadExecution = LocalHostFailover.registerPending(request.getEffectiveClient(),
+                rawCall.request().tag(), this::cancel);
+    }
+
+    protected synchronized void finishAsyncExecution() {
+        if (pendingDownloadRetry != null) {
+            OK.getInstance().getDelivery().removeCallbacks(pendingDownloadRetry);
+            pendingDownloadRetry = null;
+        }
+        if (downloadExecution != null) {
+            downloadExecution.close();
+            downloadExecution = null;
+        }
+        if (localFailover != null) localFailover.close();
+    }
+
+    private synchronized boolean scheduleDownloadRetry(Call failed, okhttp3.Callback callback) {
+        if (rawCall != failed || isCanceled()) return false;
+
+        Call next;
+        if (localFailover != null) {
+            next = localFailover.retryCurrentHost(failed);
+            if (next == null) return false;
+        } else {
+            if (currentRetryCount >= request.getRetryCount()) return false;
+            next = failed.clone();
+        }
+
+        pendingDownloadRetry = () -> enqueueDownloadRetry(next, callback);
+        long now = SystemClock.uptimeMillis();
+        long delay = Math.min(request.getDownloadRetryDelayMillis(), Long.MAX_VALUE - now);
+        if (!OK.getInstance().getDelivery().postAtTime(pendingDownloadRetry, now + delay)) {
+            pendingDownloadRetry = null;
+            return false;
+        }
+        if (localFailover == null) currentRetryCount++;
+        return true;
+    }
+
+    private synchronized void enqueueDownloadRetry(Call next, okhttp3.Callback callback) {
+        pendingDownloadRetry = null;
+        if (isCanceled() || next.isCanceled()) {
+            finishAsyncExecution();
+            return;
+        }
+        rawCall = next;
+        try {
+            next.enqueue(callback);
+        } catch (RuntimeException failure) {
+            finishAsyncExecution();
+            onError(Response.error(false, next, null, failure));
+        } catch (Error failure) {
+            finishAsyncExecution();
+            throw failure;
+        }
+    }
+
+    private boolean advanceAfterConnectionFailure(Call call, IOException error, boolean fileDownload) {
+        if (localFailover != null) return advanceLocal(call, error);
+        if (!LocalHostFailover.canReplay(call)) return false;
+        if (!fileDownload && error instanceof SocketTimeoutException && currentRetryCount < request.getRetryCount()) {
+            currentRetryCount++;
+            rawCall = request.getRawCall(executionCallback);
+            return true;
+        }
+        return switchToNextHost();
+    }
+
     protected void requestNetworkAsync() {
+        if (isCanceled()) return;
         prepareLocalFailover();
+        Callback<?> downloadCallback = rawCall.request().tag(FileCallback.class);
+        boolean fileDownload = downloadCallback != null && downloadCallback == executionCallback;
+        if (fileDownload) beginDownloadExecution();
+
         okhttp3.Callback networkCallback = new okhttp3.Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
-                if (localFailover != null) {
+                boolean retrying = false;
+                try {
                     synchronized (BaseCachePolicy.this) {
-                        if (advanceLocal(call, e)) {
-                            try {
-                                rawCall.enqueue(this);
-                            } catch (RuntimeException | Error failure) {
-                                localFailover.close();
-                                throw failure;
-                            }
+                        if (canceled || call.isCanceled()) return;
+                        if (fileDownload && isTransientConnectionFailure(e) && scheduleDownloadRetry(call, this)) {
+                            retrying = true;
+                            return;
+                        }
+                        if (advanceAfterConnectionFailure(call, e, fileDownload)) {
+                            rawCall.enqueue(this);
+                            retrying = true;
                             return;
                         }
                     }
-                    localFailover.close();
-                    if (!canceled && !call.isCanceled()) {
-                        onError(Response.error(false, call, null, e));
-                    }
-                    return;
-                }
-                if (canceled || call.isCanceled()) return;
-                if (!LocalHostFailover.canReplay(call)) {
-                    onError(Response.error(false, call, null, e));
-                    return;
-                }
-                if (e instanceof SocketTimeoutException && currentRetryCount < request.getRetryCount()) {
-                    //retry when timeout
-                    currentRetryCount++;
-                    rawCall = request.getRawCall(executionCallback);
-                    if (canceled) {
-                        rawCall.cancel();
-                    } else {
-                        rawCall.enqueue(this);
-                    }
-                    return;
-                }
-                // 故障转移：切换到下一个可用主机地址后重试
-                if (switchToNextHost()) {
-                    if (canceled) {
-                        rawCall.cancel();
-                    } else {
-                        rawCall.enqueue(this);
-                    }
-                    return;
-                }
-                if (!call.isCanceled()) {
-                    Response<T> error = Response.error(false, call, null, e);
-                    onError(error);
+                    if (!canceled && !call.isCanceled()) onError(Response.error(false, call, null, e));
+                } finally {
+                    if (!retrying) finishAsyncExecution();
                 }
             }
 
             @Override
             public void onResponse(Call call, okhttp3.Response response) throws IOException {
-                if (localFailover != null) localFailover.close();
-                if (isCanceled() || call.isCanceled()) {
-                    if (response.body() != null) response.body().close();
-                    return;
-                }
-                int responseCode = response.code();
-
-                //network error
-                if (responseCode == 404 || responseCode >= 500) {
-                    Response<T> error = Response.error(false, call, response, HttpException.NET_ERROR());
-                    onError(error);
-                    return;
-                }
-
-                if (onAnalysisResponse(call, response)) return;
-
+                if (!fileDownload && localFailover != null) localFailover.close();
+                boolean retrying = false;
                 try {
-                    T body = request.getConverter(executionCallback).convertResponse(response);
-                    //save cache when request is successful
-                    saveCache(response.headers(), body);
-                    Response<T> success = Response.success(false, body, call, response);
-                    onSuccess(success);
-                } catch (Throwable throwable) {
-                    Response<T> error = Response.error(false, call, response, throwable);
-                    onError(error);
+                    if (isCanceled() || call.isCanceled()) {
+                        if (response.body() != null) response.body().close();
+                        return;
+                    }
+                    int responseCode = response.code();
+                    if (responseCode == 404 || responseCode >= 500) {
+                        onError(Response.error(false, call, response, HttpException.NET_ERROR()));
+                        return;
+                    }
+                    if (onAnalysisResponse(call, response)) return;
+
+                    boolean retryReadFailure = false;
+                    try {
+                        Converter<T> converter = request.getConverter(executionCallback);
+                        retryReadFailure = fileDownload && converter == downloadCallback;
+                        T body = converter.convertResponse(response);
+                        saveCache(response.headers(), body);
+                        onSuccess(Response.success(false, body, call, response));
+                    } catch (Throwable throwable) {
+                        if (retryReadFailure && response.isSuccessful() && DownloadReadException.isReadFailure(throwable)
+                                && scheduleDownloadRetry(call, this)) {
+                            retrying = true;
+                            return;
+                        }
+                        onError(Response.error(false, call, response, throwable));
+                    }
+                } finally {
+                    if (!retrying) finishAsyncExecution();
                 }
             }
         };
         try {
             rawCall.enqueue(networkCallback);
         } catch (RuntimeException | Error failure) {
-            if (localFailover != null) localFailover.close();
+            finishAsyncExecution();
             throw failure;
         }
     }
@@ -400,6 +468,7 @@ public abstract class BaseCachePolicy<T> implements CachePolicy<T> {
             rawCall.cancel();
         }
         finishLocalPreparation();
+        finishAsyncExecution();
     }
 
     @Override

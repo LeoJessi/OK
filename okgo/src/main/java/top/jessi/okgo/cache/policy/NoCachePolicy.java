@@ -17,8 +17,13 @@ package top.jessi.okgo.cache.policy;
 
 import androidx.annotation.NonNull;
 
+import java.io.File;
+
 import top.jessi.okgo.cache.CacheEntity;
+import top.jessi.okgo.cache.CacheMode;
 import top.jessi.okgo.callback.Callback;
+import top.jessi.okgo.callback.FileCallback;
+import top.jessi.okgo.convert.Converter;
 import top.jessi.okgo.model.Response;
 import top.jessi.okgo.request.base.Request;
 
@@ -78,7 +83,68 @@ public class NoCachePolicy<T> extends BaseCachePolicy<T> {
                     return;
                 }
                 if (isCanceled()) return;
+                Callback<?> callbackView = callback;
+                if (callbackView instanceof FileCallback && ((FileCallback) callbackView).hasChecksum()
+                        && callbackView == rawCall.request().tag(FileCallback.class)) {
+                    checkExistingFile((FileCallback) callbackView);
+                    return;
+                }
                 requestNetworkAsync();
+            }
+        });
+    }
+
+    private void checkExistingFile(FileCallback fileCallback) {
+        beginDownloadExecution();
+        if (isCanceled()) return;
+        try {
+            request.getEffectiveClient().dispatcher().executorService().execute(() -> {
+                try {
+                    Converter<?> converter = request.getConverter(mCallback);
+                    if (request.getCacheMode() != CacheMode.NO_CACHE || request.getCachePolicy() != null
+                            || converter != fileCallback) {
+                        throw new IllegalStateException("checksum FileCallback requires NO_CACHE and its own converter");
+                    }
+                    File file = fileCallback.findVerifiedFile(rawCall);
+                    if (isCanceled()) return;
+                    if (file == null) {
+                        requestNetworkAsync();
+                        return;
+                    }
+                    deliverExistingFile(file);
+                } catch (Throwable failure) {
+                    if (!isCanceled()) deliverLocalFailure(failure);
+                }
+            });
+        } catch (RuntimeException failure) {
+            if (!isCanceled()) deliverLocalFailure(failure);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void deliverExistingFile(File file) {
+        Response<T> response = Response.success(true, (T) file, rawCall, null);
+        runOnUiThread(() -> {
+            try {
+                if (isCanceled()) return;
+                mCallback.onSuccess(response);
+                if (!isCanceled()) mCallback.onFinish();
+            } finally {
+                finishAsyncExecution();
+            }
+        });
+    }
+
+    private void deliverLocalFailure(Throwable failure) {
+        beginDownloadExecution();
+        Response<T> response = Response.error(false, rawCall, null, failure);
+        runOnUiThread(() -> {
+            try {
+                if (isCanceled()) return;
+                mCallback.onFailure(response);
+                if (!isCanceled()) mCallback.onFinish();
+            } finally {
+                finishAsyncExecution();
             }
         });
     }

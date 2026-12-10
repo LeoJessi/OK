@@ -40,10 +40,9 @@ public final class LocalHostFailover implements AutoCloseable {
     public synchronized Call next(Call failed, IOException error) {
         if (canceled || failed.isCanceled()) return null;
         if (!canReplay(failed)) return null;
-        if (error instanceof SocketTimeoutException && retries < retryLimit) {
-            retries++;
-            currentCall = failed.clone();
-            return currentCall;
+        if (error instanceof SocketTimeoutException) {
+            Call retry = retryCurrentHost(failed);
+            if (retry != null) return retry;
         }
         if (hostIndex >= hosts.size()) return null;
         HttpUrl host = HttpUrl.get(hosts.get(hostIndex++));
@@ -54,6 +53,14 @@ public final class LocalHostFailover implements AutoCloseable {
                 .removeHeader("Host").removeHeader("Authorization")
                 .removeHeader("Proxy-Authorization").removeHeader("Cookie").build();
         currentCall = client.newCall(next);
+        return currentCall;
+    }
+
+    public synchronized Call retryCurrentHost(Call failed) {
+        if (canceled || failed != currentCall || failed.isCanceled()
+                || retries >= retryLimit || !canReplay(failed)) return null;
+        retries++;
+        currentCall = failed.clone();
         return currentCall;
     }
 
@@ -101,7 +108,7 @@ public final class LocalHostFailover implements AutoCloseable {
         return new Pending(client, tag, cancelAction);
     }
 
-    /** 同时覆盖当前没有处于 OkHttp 调度队列中的主机切换间隙。 */
+    /** 同时覆盖尚未进入 OkHttp 调度队列的主机切换和延迟重试。 */
     public static void cancel(OkHttpClient client, Object tag, boolean all) {
         if (client == null || (!all && tag == null)) return;
         List<LocalHostFailover> snapshot;

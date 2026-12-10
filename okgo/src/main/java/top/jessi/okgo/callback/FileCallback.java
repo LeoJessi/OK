@@ -16,9 +16,12 @@
 package top.jessi.okgo.callback;
 
 import java.io.File;
+import java.io.IOException;
+import java.security.NoSuchAlgorithmException;
 
 import top.jessi.okgo.convert.FileConvert;
 import top.jessi.okgo.model.ChecksumAlgorithm;
+import okhttp3.Call;
 import okhttp3.Response;
 
 /**
@@ -41,13 +44,14 @@ public abstract class FileCallback extends AbsCallback<File> {
         convert.setCallback(this);
     }
 
-    /** 下载完成后校验 MD5，摘要必须是 32 位十六进制字符串。 */
+    /** 校验已有文件或下载结果的 MD5，摘要必须是 32 位十六进制字符串。 */
     public FileCallback(String destFileDir, String destFileName, String md5) {
         this(destFileDir, destFileName, ChecksumAlgorithm.MD5, md5);
     }
 
     /**
-     * 下载完成后校验指定摘要；校验失败时不会覆盖已有目标文件。
+     * 文件名明确时先校验已有文件，匹配则复用；否则下载后校验指定摘要。
+     * 命中已有文件时，成功响应的 isFromCache() 为 true，原始 HTTP 响应为 null。
      * 使用 Request.execute(callback) 时，须使用 NO_CACHE、默认 Call 和缓存策略，
      * 且不能另设转换器，以确保文件转换过程不会被绕过。
      */
@@ -60,6 +64,11 @@ public abstract class FileCallback extends AbsCallback<File> {
     /** 是否启用了下载文件摘要校验。 */
     public final boolean hasChecksum() {
         return convert.hasChecksum();
+    }
+
+    /** 在工作线程检查指定文件是否匹配摘要。 */
+    public final File findVerifiedFile(Call call) throws IOException, NoSuchAlgorithmException {
+        return convert.findVerifiedFile(call);
     }
 
     @Override
