@@ -6,11 +6,13 @@ OKhttp网络请求框架、优化修改至OKGO
 
 - [上游 OKGo 文档与 Wiki 存档](docs/okgo-upstream/INDEX.md)：包含上游 README、Wiki 页面和已获取的图片。
 - [原中文说明](README_CN.md)
+- [OkDownload 摘要校验与文件复用](docs/okdownload-checksum.md)
 
 #### 2026.12.09 - 1.4.1
 1. 增加请求级备用域名方法，优化故障转移与重试
 2. 完善原有逻辑
 3. 增加极速下载功能-校验本地文件md5等摘要算法，实现已有文件复用
+4. 完善okserver逻辑
 
 #### 2026.12.01 - 1.4.0
 1. 增加多域名配置，内部实现故障转移与重试

@@ -325,7 +325,7 @@ public abstract class BaseDao<T> {
         List<T> list = new ArrayList<>();
         Cursor cursor = null;
         try {
-            cursor = database.query(getTableName(), columns, selection, selectionArgs, groupBy, having, orderBy, limit);
+            cursor = database.query(getTableName(), getQueryColumns(columns), selection, selectionArgs, groupBy, having, orderBy, limit);
             while (!cursor.isClosed() && cursor.moveToNext()) {
                 list.add(parseCursorToBean(cursor));
             }
@@ -363,7 +363,7 @@ public abstract class BaseDao<T> {
         Cursor cursor = null;
         try {
             database.beginTransaction();
-            cursor = database.query(getTableName(), columns, selection, selectionArgs, groupBy, having, orderBy, limit);
+            cursor = database.query(getTableName(), getQueryColumns(columns), selection, selectionArgs, groupBy, having, orderBy, limit);
             while (!cursor.isClosed() && cursor.moveToNext()) {
                 list.add(parseCursorToBean(cursor));
             }
@@ -377,6 +377,10 @@ public abstract class BaseDao<T> {
             OkLogger.v(TAG, System.currentTimeMillis() - start + " query");
         }
         return list;
+    }
+
+    protected String[] getQueryColumns(String[] columns) {
+        return columns;
     }
 
     public interface Action {

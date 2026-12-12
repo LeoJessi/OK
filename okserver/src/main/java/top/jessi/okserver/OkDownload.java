@@ -15,10 +15,9 @@
  */
 package top.jessi.okserver;
 
-import android.os.Environment;
-
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import top.jessi.okgo.db.DownloadManager;
 import top.jessi.okgo.model.Progress;
 import top.jessi.okgo.request.base.Request;
+import top.jessi.okgo.utils.HttpUtils;
 import top.jessi.okgo.utils.IOUtils;
 import top.jessi.okgo.utils.OkLogger;
 import top.jessi.okserver.download.DownloadTask;
@@ -53,53 +53,68 @@ public class OkDownload {
     }
 
     private OkDownload() {
-        folder = Environment.getExternalStorageDirectory() + File.separator + "download" + File.separator;
+        folder = HttpUtils.getDefaultDownloadDirectory().getAbsolutePath();
         IOUtils.createFolder(folder);
         threadPool = new DownloadThreadPool();
         taskMap = new ConcurrentHashMap<>();
 
-        //校验数据的有效性，防止下载过程中退出，第二次进入的时候，由于状态没有更新导致的状态错误
-        List<Progress> taskList = DownloadManager.getInstance().getDownloading();
-        for (Progress info : taskList) {
-            if (info.status == Progress.WAITING || info.status == Progress.LOADING || info.status == Progress.PAUSE) {
-                info.status = Progress.NONE;
-            }
-        }
-        DownloadManager.getInstance().replace(taskList);
+        DownloadManager.getInstance().resetInterruptedTasks();
     }
 
+    /**
+     * 创建任务，或按 tag 找回内存及数据库中的已有任务。
+     * 已有任务的 URL 不同时使用新请求；运行或排队中的任务须先停止或暂停。
+     * URL 变更后须调用 save()：原目标和摘要一致时保留摘要断点，未配置摘要则从头下载。
+     * URL 不变时，普通下载也可继续原断点；停止的任务会使用新请求配置，运行中的任务保留当前请求。
+     */
     public static DownloadTask request(String tag, Request<File, ? extends Request> request) {
-        Map<String, DownloadTask> taskMap = OkDownload.getInstance().getTaskMap();
-        DownloadTask task = taskMap.get(tag);
-        if (task == null) {
-            task = new DownloadTask(tag, request);
+        ConcurrentHashMap<String, DownloadTask> taskMap = OkDownload.getInstance().taskMap;
+        HttpUtils.checkNotNull(tag, "tag == null");
+        HttpUtils.checkNotNull(request, "request == null");
+        synchronized (taskMap) {
+            DownloadTask task = taskMap.get(tag);
+            if (task != null) {
+                task.updateRequest(request);
+                return task;
+            }
+            Progress saved = DownloadManager.getInstance().get(tag);
+            if (saved == null) {
+                task = new DownloadTask(tag, request);
+            } else {
+                if (saved.status == Progress.WAITING || saved.status == Progress.LOADING) {
+                    saved.status = Progress.NONE;
+                    saved.speed = 0;
+                }
+                task = new DownloadTask(saved);
+                task.updateRequest(request);
+            }
             taskMap.put(tag, task);
+            return task;
         }
-        return task;
     }
 
     /** 从数据库中恢复任务 */
     public static DownloadTask restore(Progress progress) {
-        Map<String, DownloadTask> taskMap = OkDownload.getInstance().getTaskMap();
-        DownloadTask task = taskMap.get(progress.tag);
-        if (task == null) {
-            task = new DownloadTask(progress);
-            taskMap.put(progress.tag, task);
+        ConcurrentHashMap<String, DownloadTask> taskMap = OkDownload.getInstance().taskMap;
+        synchronized (taskMap) {
+            DownloadTask task = taskMap.get(progress.tag);
+            if (task != null) return task;
+            // progress 可能在管理器初始化、数据库状态重置之前就已读取。
+            if (progress.status == Progress.WAITING || progress.status == Progress.LOADING) {
+                progress.status = Progress.NONE;
+                progress.speed = 0;
+            }
+            DownloadTask created = new DownloadTask(progress);
+            DownloadTask existing = taskMap.putIfAbsent(progress.tag, created);
+            return existing == null ? created : existing;
         }
-        return task;
     }
 
     /** 从数据库中恢复任务 */
     public static List<DownloadTask> restore(List<Progress> progressList) {
-        Map<String, DownloadTask> taskMap = OkDownload.getInstance().getTaskMap();
         List<DownloadTask> tasks = new ArrayList<>();
         for (Progress progress : progressList) {
-            DownloadTask task = taskMap.get(progress.tag);
-            if (task == null) {
-                task = new DownloadTask(progress);
-                taskMap.put(progress.tag, task);
-            }
-            tasks.add(task);
+            tasks.add(restore(progress));
         }
         return tasks;
     }
@@ -193,7 +208,7 @@ public class OkDownload {
     }
 
     public Map<String, DownloadTask> getTaskMap() {
-        return taskMap;
+        return Collections.unmodifiableMap(taskMap);
     }
 
     public DownloadTask getTask(String tag) {
@@ -205,7 +220,14 @@ public class OkDownload {
     }
 
     public DownloadTask removeTask(String tag) {
-        return taskMap.remove(tag);
+        DownloadTask task = taskMap.get(tag);
+        if (task == null) return null;
+        synchronized (task) {
+            if (taskMap.get(tag) != task) return null;
+            task.pause();
+            taskMap.remove(tag, task);
+            return task;
+        }
     }
 
     public void addOnAllTaskEndListener(XExecutor.OnAllTaskEndListener listener) {

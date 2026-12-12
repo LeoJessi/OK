@@ -62,7 +62,7 @@ public class Progress implements Serializable {
     public long totalSize;                          //总字节长度, byte
     public long currentSize;                        //本次下载的大小, byte
     public transient long speed;                    //网速，byte/s
-    public int status;                              //当前状态
+    public volatile int status;                     //当前状态
     public int priority;                            //任务优先级
     public long date;                               //创建时间
     public Request<?, ? extends Request> request;   //网络请求
@@ -70,6 +70,12 @@ public class Progress implements Serializable {
     public Serializable extra2;                     //额外的数据
     public Serializable extra3;                     //额外的数据
     public Throwable exception;                     //当前进度出现的异常
+
+    public String checksumAlgorithm;
+    public String expectedChecksum;
+    public String downloadPartPath;
+    public String downloadETag;
+    public boolean forceDownload;
 
     private transient long tempSize;                //每一小段时间间隔的网络流量
     private transient long lastRefreshTime;         //最后一次刷新的时间

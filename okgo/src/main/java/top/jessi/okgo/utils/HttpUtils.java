@@ -38,6 +38,11 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 
 public class HttpUtils {
+    /** 应用内部的默认下载目录；调用前须先初始化 OK。 */
+    public static File getDefaultDownloadDirectory() {
+        return new File(OK.getInstance().getContext().getFilesDir(), "okdownload");
+    }
+
     /** 将传递进来的参数拼接成 url */
     public static String createUrlFromParams(String url, Map<String, List<String>> params) {
         try {

@@ -78,6 +78,7 @@ public abstract class Request<T, R extends Request> implements Serializable {
     protected HttpHeaders headers = new HttpHeaders();  //添加的header
 
     protected transient okhttp3.Request mRequest;
+    private transient RawRequestConfigurer rawRequestConfigurer;
     protected transient Call<T> call;
     protected transient Callback<T> callback;
     protected transient Converter<T> converter;
@@ -177,7 +178,7 @@ public abstract class Request<T, R extends Request> implements Serializable {
     }
 
     public LocalHostFailover newLocalHostFailover(okhttp3.Call initialCall) {
-        return new LocalHostFailover(client, initialCall, getLocalHosts(), retryCount);
+        return new LocalHostFailover(getEffectiveClient(), initialCall, getLocalHosts(), retryCount);
     }
 
     public synchronized OkHttpClient getEffectiveClient() {
@@ -544,8 +545,32 @@ public abstract class Request<T, R extends Request> implements Serializable {
                 && (converter == null || converter == callbackView)) {
             mRequest = mRequest.newBuilder().tag(FileCallback.class, (FileCallback) callbackView).build();
         }
+        mRequest = configureRawRequest(mRequest);
         if (client == null) client = OK.getInstance().getOkHttpClient();
         return client.newCall(mRequest);
+    }
+
+    public interface RawRequestConfigurer {
+        void configure(okhttp3.Request.Builder builder);
+    }
+
+    /** 自行创建 Call 的子类可在 newCall 前调用此方法，应用当前执行专属的请求配置。 */
+    protected final synchronized okhttp3.Request configureRawRequest(okhttp3.Request raw) {
+        if (rawRequestConfigurer == null) return raw;
+        okhttp3.Request.Builder builder = raw.newBuilder();
+        rawRequestConfigurer.configure(builder);
+        return builder.build();
+    }
+
+    /** 在构建实际 Call 前配置请求，同时保留子类的客户端和单次超时设置。 */
+    public synchronized okhttp3.Call getConfiguredRawCall(RawRequestConfigurer configurer) {
+        RawRequestConfigurer previous = rawRequestConfigurer;
+        rawRequestConfigurer = configurer;
+        try {
+            return getRawCall();
+        } finally {
+            rawRequestConfigurer = previous;
+        }
     }
 
     /** 按当前执行的回调构建请求，同时保留子类对 getRawCall() 的覆盖。 */

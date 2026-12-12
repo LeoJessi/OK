@@ -31,6 +31,7 @@ import okhttp3.ResponseBody;
 import okhttp3.internal.http.HttpHeaders;
 import okio.Buffer;
 import top.jessi.okgo.callback.FileCallback;
+import top.jessi.okgo.utils.FileChecksum;
 import top.jessi.okgo.utils.IOUtils;
 import top.jessi.okgo.utils.OkLogger;
 
@@ -157,7 +158,7 @@ public class HttpLoggingInterceptor implements Interceptor {
                 log(" ");
                 if (logBody && HttpHeaders.hasBody(clone)) {
                     if (responseBody == null) return response;
-                    if (clone.request().tag(FileCallback.class) != null) {
+                    if (clone.request().tag(FileCallback.class) != null || clone.request().tag(FileChecksum.class) != null) {
                         // 下载响应体由文件转换器读取并处理读取失败。
                         log("\tbody: file download, omitted!");
                         return response;

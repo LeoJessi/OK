@@ -15,21 +15,13 @@
  */
 package top.jessi.okgo.convert;
 
-import android.os.Environment;
-import android.system.ErrnoException;
-import android.system.Os;
-import android.system.OsConstants;
-import android.system.StructStat;
 import android.text.TextUtils;
 
 import java.io.EOFException;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 import top.jessi.okgo.callback.Callback;
@@ -37,6 +29,7 @@ import top.jessi.okgo.exception.ChecksumException;
 import top.jessi.okgo.exception.DownloadReadException;
 import top.jessi.okgo.model.ChecksumAlgorithm;
 import top.jessi.okgo.model.Progress;
+import top.jessi.okgo.utils.FileChecksum;
 import top.jessi.okgo.utils.HttpUtils;
 import top.jessi.okgo.utils.OkLogger;
 import okhttp3.Response;
@@ -48,43 +41,37 @@ import okhttp3.Call;
  */
 public class FileConvert implements Converter<File> {
 
-    public static final String DM_TARGET_FOLDER = File.separator + "download" + File.separator; //下载目标文件夹
+    /** 旧版外部存储目录后缀，保留用于兼容已有调用方。 */
+    @Deprecated
+    public static final String DM_TARGET_FOLDER = File.separator + "download" + File.separator;
 
     private final String folder;            //目标文件存储的文件夹路径
     private final String fileName;          //目标文件存储的文件名
     private Callback<File> callback;        //下载回调
-    private final ChecksumAlgorithm checksumAlgorithm;
-    private final String expectedChecksum;
+    private final FileChecksum checksum;
 
     public FileConvert() {
         this(null);
     }
 
     public FileConvert(String fileName) {
-        this(Environment.getExternalStorageDirectory() + DM_TARGET_FOLDER, fileName);
+        this(null, fileName);
     }
 
     public FileConvert(String folder, String fileName) {
         this.folder = folder;
         this.fileName = fileName;
-        this.checksumAlgorithm = null;
-        this.expectedChecksum = null;
+        this.checksum = null;
     }
 
     public FileConvert(String folder, String fileName, ChecksumAlgorithm algorithm, String expectedChecksum) {
-        if (algorithm == null) throw new IllegalArgumentException("checksum algorithm == null");
-        if (expectedChecksum == null || expectedChecksum.length() != algorithm.getHexLength()
-                || !expectedChecksum.matches("[0-9a-fA-F]+")) {
-            throw new IllegalArgumentException("invalid " + algorithm + " checksum");
-        }
         this.folder = folder;
         this.fileName = fileName;
-        this.checksumAlgorithm = algorithm;
-        this.expectedChecksum = expectedChecksum;
+        this.checksum = new FileChecksum(algorithm, expectedChecksum);
     }
 
     public boolean hasChecksum() {
-        return checksumAlgorithm != null;
+        return checksum != null;
     }
 
     public void setCallback(Callback<File> callback) {
@@ -94,34 +81,11 @@ public class FileConvert implements Converter<File> {
     /** 目标文件名明确时，在工作线程中校验已有文件。 */
     public File findVerifiedFile(Call call) throws IOException, NoSuchAlgorithmException {
         if (!hasChecksum() || TextUtils.isEmpty(fileName)) return null;
-        String targetFolder = TextUtils.isEmpty(folder)
-                ? Environment.getExternalStorageDirectory() + DM_TARGET_FOLDER : folder;
-        File target = new File(targetFolder, fileName).getAbsoluteFile();
-        if (!target.isFile()) return null;
-        StructStat before = statFile(target);
-        if (before == null) return null;
-        long modified = target.lastModified();
+        File target = new File(getTargetDirectory(), fileName).getAbsoluteFile();
         try {
-            verifyChecksum(target, new byte[8192], call);
+            return checksum.verifyStable(target, call == null ? null : call::isCanceled) >= 0 ? target : null;
         } catch (ChecksumException mismatch) {
             return null;
-        } catch (FileNotFoundException missing) {
-            if (!target.exists()) return null;
-            throw missing;
-        }
-        StructStat after = statFile(target);
-        if (after == null || before.st_dev != after.st_dev || before.st_ino != after.st_ino
-                || before.st_size != after.st_size || before.st_mtime != after.st_mtime
-                || before.st_ctime != after.st_ctime || target.lastModified() != modified) return null;
-        return target;
-    }
-
-    private static StructStat statFile(File file) throws IOException {
-        try {
-            return Os.stat(file.getAbsolutePath());
-        } catch (ErrnoException error) {
-            if (error.errno == OsConstants.ENOENT) return null;
-            throw new IOException("cannot inspect existing download file: " + file, error);
         }
     }
 
@@ -138,10 +102,8 @@ public class FileConvert implements Converter<File> {
         }
 
         String url = response.request().url().toString();
-        String targetFolder = TextUtils.isEmpty(folder)
-                ? Environment.getExternalStorageDirectory() + DM_TARGET_FOLDER : folder;
         String targetName = TextUtils.isEmpty(fileName) ? HttpUtils.getNetFileName(response, url) : fileName;
-        File directory = new File(targetFolder);
+        File directory = getTargetDirectory();
         File target = new File(directory, targetName);
         File absoluteTarget = target.getAbsoluteFile();
         File parent = absoluteTarget.getParentFile();
@@ -185,7 +147,7 @@ public class FileConvert implements Converter<File> {
                 output.flush();
             }
 
-            if (verify) verifyChecksum(temporary, buffer, null);
+            if (verify) checksum.verify(temporary, buffer, null);
             if (!temporary.renameTo(absoluteTarget)) throw new IOException("cannot replace download file: " + absoluteTarget);
             return verify ? absoluteTarget : target;
         } finally {
@@ -203,25 +165,8 @@ public class FileConvert implements Converter<File> {
         }
     }
 
-    private void verifyChecksum(File file, byte[] buffer, Call call) throws IOException, NoSuchAlgorithmException {
-        MessageDigest digest = MessageDigest.getInstance(checksumAlgorithm.getDigestName());
-        try (InputStream input = new FileInputStream(file)) {
-            int length;
-            while ((length = input.read(buffer)) != -1) {
-                if (call != null && call.isCanceled()) throw new IOException("download canceled");
-                digest.update(buffer, 0, length);
-            }
-        }
-        StringBuilder actual = new StringBuilder(checksumAlgorithm.getHexLength());
-        for (byte value : digest.digest()) {
-            int unsigned = value & 0xff;
-            actual.append(Character.forDigit(unsigned >>> 4, 16));
-            actual.append(Character.forDigit(unsigned & 0xf, 16));
-        }
-        String actualChecksum = actual.toString();
-        if (!expectedChecksum.equalsIgnoreCase(actualChecksum)) {
-            throw new ChecksumException(checksumAlgorithm, expectedChecksum, actualChecksum);
-        }
+    private File getTargetDirectory() {
+        return TextUtils.isEmpty(folder) ? HttpUtils.getDefaultDownloadDirectory() : new File(folder);
     }
 
     private void onProgress(final Progress progress) {

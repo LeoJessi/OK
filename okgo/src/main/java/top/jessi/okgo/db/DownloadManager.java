@@ -17,12 +17,31 @@ package top.jessi.okgo.db;
 
 import android.content.ContentValues;
 import android.database.Cursor;
+import android.database.sqlite.SQLiteException;
 
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 import top.jessi.okgo.model.Progress;
+import top.jessi.okgo.utils.OkLogger;
 
 public class DownloadManager extends BaseDao<Progress> {
+
+    static final String CHECKSUM_ALGORITHM = "checksumAlgorithm";
+    static final String EXPECTED_CHECKSUM = "expectedChecksum";
+    static final String PART_PATH = "partPath";
+    static final String PART_ETAG = "partETag";
+    static final String FORCE_DOWNLOAD = "forceDownload";
+
+    @Override
+    protected String[] getQueryColumns(String[] columns) {
+        if (columns == null || columns.length == 0) return columns;
+        // 老调用方可能显式选择 v1 的全部列，恢复任务时仍需读取真实的校验配置。
+        LinkedHashSet<String> projection = new LinkedHashSet<>(Arrays.asList(columns));
+        projection.addAll(Arrays.asList(CHECKSUM_ALGORITHM, EXPECTED_CHECKSUM, PART_PATH, PART_ETAG, FORCE_DOWNLOAD));
+        return projection.toArray(new String[0]);
+    }
 
     private DownloadManager() {
         super(new DBHelper());
@@ -38,12 +57,70 @@ public class DownloadManager extends BaseDao<Progress> {
 
     @Override
     public Progress parseCursorToBean(Cursor cursor) {
-        return Progress.parseCursorToBean(cursor);
+        Progress progress = Progress.parseCursorToBean(cursor);
+        progress.checksumAlgorithm = optionalString(cursor, CHECKSUM_ALGORITHM);
+        progress.expectedChecksum = optionalString(cursor, EXPECTED_CHECKSUM);
+        progress.downloadPartPath = optionalString(cursor, PART_PATH);
+        progress.downloadETag = optionalString(cursor, PART_ETAG);
+        int forceIndex = cursor.getColumnIndex(FORCE_DOWNLOAD);
+        progress.forceDownload = forceIndex >= 0 && cursor.getInt(forceIndex) != 0;
+        return progress;
+    }
+
+    private static String optionalString(Cursor cursor, String column) {
+        int index = cursor.getColumnIndex(column);
+        return index < 0 ? null : cursor.getString(index);
     }
 
     @Override
     public ContentValues getContentValues(Progress progress) {
-        return Progress.buildContentValues(progress);
+        ContentValues values = Progress.buildContentValues(progress);
+        putChecksumValues(values, progress);
+        return values;
+    }
+
+    public boolean updateVerifiedDownload(Progress progress) {
+        ContentValues values = Progress.buildUpdateContentValues(progress);
+        values.put(Progress.FILE_NAME, progress.fileName);
+        values.put(Progress.FILE_PATH, progress.filePath);
+        putChecksumValues(values, progress);
+        lock.lock();
+        try {
+            return database.update(getTableName(), values, Progress.TAG + "=?", new String[]{progress.tag}) == 1;
+        } catch (SQLiteException error) {
+            OkLogger.printStackTrace(error);
+            return false;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public boolean saveDownload(Progress progress) {
+        ContentValues values = getContentValues(progress);
+        lock.lock();
+        try {
+            return database.replaceOrThrow(getTableName(), null, values) != -1;
+        } catch (SQLiteException error) {
+            OkLogger.printStackTrace(error);
+            return false;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public void resetInterruptedTasks() {
+        ContentValues values = new ContentValues();
+        values.put(Progress.STATUS, Progress.NONE);
+        update(values, Progress.STATUS + " IN (?, ?, ?)", new String[]{
+                String.valueOf(Progress.WAITING), String.valueOf(Progress.LOADING), String.valueOf(Progress.PAUSE)});
+    }
+
+    private static void putChecksumValues(ContentValues values, Progress progress) {
+        values.put(CHECKSUM_ALGORITHM, progress.checksumAlgorithm);
+        values.put(EXPECTED_CHECKSUM, progress.expectedChecksum);
+        values.put(PART_PATH, progress.downloadPartPath);
+        values.put(PART_ETAG, progress.downloadETag);
+        values.put(FORCE_DOWNLOAD, progress.forceDownload ? 1 : 0);
     }
 
     @Override

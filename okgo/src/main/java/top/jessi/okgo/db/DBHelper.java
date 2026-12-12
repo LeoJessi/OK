@@ -30,7 +30,7 @@ import top.jessi.okgo.model.Progress;
 class DBHelper extends SQLiteOpenHelper {
 
     private static final String DB_CACHE_NAME = "okgo.db";
-    private static final int DB_CACHE_VERSION = 1;
+    private static final int DB_CACHE_VERSION = 2;
     static final String TABLE_CACHE = "cache";
     static final String TABLE_COOKIE = "cookie";
     static final String TABLE_DOWNLOAD = "download";
@@ -75,7 +75,12 @@ class DBHelper extends SQLiteOpenHelper {
                 .addColumn(new ColumnEntity(Progress.REQUEST, "BLOB"))//
                 .addColumn(new ColumnEntity(Progress.EXTRA1, "BLOB"))//
                 .addColumn(new ColumnEntity(Progress.EXTRA2, "BLOB"))//
-                .addColumn(new ColumnEntity(Progress.EXTRA3, "BLOB"));
+                .addColumn(new ColumnEntity(Progress.EXTRA3, "BLOB"))
+                .addColumn(new ColumnEntity(DownloadManager.CHECKSUM_ALGORITHM, "TEXT"))
+                .addColumn(new ColumnEntity(DownloadManager.EXPECTED_CHECKSUM, "TEXT"))
+                .addColumn(new ColumnEntity(DownloadManager.PART_PATH, "TEXT"))
+                .addColumn(new ColumnEntity(DownloadManager.PART_ETAG, "TEXT"))
+                .addColumn(new ColumnEntity(DownloadManager.FORCE_DOWNLOAD, "INTEGER"));
 
         uploadTableEntity.addColumn(new ColumnEntity(Progress.TAG, "VARCHAR", true, true))//
                 .addColumn(new ColumnEntity(Progress.URL, "VARCHAR"))//
@@ -104,6 +109,14 @@ class DBHelper extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion == 1 && newVersion == 2) {
+            db.execSQL("ALTER TABLE " + TABLE_DOWNLOAD + " ADD COLUMN " + DownloadManager.CHECKSUM_ALGORITHM + " TEXT");
+            db.execSQL("ALTER TABLE " + TABLE_DOWNLOAD + " ADD COLUMN " + DownloadManager.EXPECTED_CHECKSUM + " TEXT");
+            db.execSQL("ALTER TABLE " + TABLE_DOWNLOAD + " ADD COLUMN " + DownloadManager.PART_PATH + " TEXT");
+            db.execSQL("ALTER TABLE " + TABLE_DOWNLOAD + " ADD COLUMN " + DownloadManager.PART_ETAG + " TEXT");
+            db.execSQL("ALTER TABLE " + TABLE_DOWNLOAD + " ADD COLUMN " + DownloadManager.FORCE_DOWNLOAD + " INTEGER");
+            return;
+        }
         if (DBUtils.isNeedUpgradeTable(db, cacheTableEntity)) db.execSQL("DROP TABLE IF EXISTS " + TABLE_CACHE);
         if (DBUtils.isNeedUpgradeTable(db, cookieTableEntity)) db.execSQL("DROP TABLE IF EXISTS " + TABLE_COOKIE);
         if (DBUtils.isNeedUpgradeTable(db, downloadTableEntity)) db.execSQL("DROP TABLE IF EXISTS " + TABLE_DOWNLOAD);
