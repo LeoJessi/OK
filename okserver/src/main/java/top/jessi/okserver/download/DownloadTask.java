@@ -76,7 +76,10 @@ public class DownloadTask implements Runnable {
     private DownloadFileLease deliveryLease;
     private boolean deliveringFinish;
     private volatile long generation;
+    private long checksumErrorDeliveryGeneration = -1;
     private boolean configurationNeedsSave;
+    // 无效配置不能覆盖已有任务；该标记表示当前内存配置尚未写入数据库。
+    private boolean invalidConfigurationNotPersisted;
     private boolean firstSave;
     private boolean legacyRunning;
     private DownloadRetry legacyRetry;
@@ -150,24 +153,41 @@ public class DownloadTask implements Runnable {
         return this;
     }
 
-    /** 使用 MD5 校验下载文件，须在 save() 前设置。 */
+    /** 使用 MD5 校验下载文件，须在 save() 前设置；格式错误在启动后通过 onError 报告。 */
     public DownloadTask checksum(String expectedMd5) {
         return checksum(ChecksumAlgorithm.MD5, expectedMd5);
     }
 
     public synchronized DownloadTask checksum(ChecksumAlgorithm algorithm, String expectedChecksum) {
-        new FileChecksum(algorithm, expectedChecksum);
-        if (!algorithm.name().equals(progress.checksumAlgorithm) || !expectedChecksum.equalsIgnoreCase(progress.expectedChecksum)) {
+        // 空字符串表示显式配置了空算法，确保保存和恢复后仍进入校验下载流程。
+        String algorithmName = algorithm == null ? "" : algorithm.name();
+        if (!algorithmName.equals(progress.checksumAlgorithm) || !sameChecksum(expectedChecksum, progress.expectedChecksum)) {
             requireConfigurable();
-            progress.checksumAlgorithm = algorithm.name();
+            progress.checksumAlgorithm = algorithmName;
             progress.expectedChecksum = expectedChecksum;
             configurationNeedsSave = true;
         }
         return this;
     }
 
+    private static boolean sameChecksum(String first, String second) {
+        return first == null ? second == null : first.equalsIgnoreCase(second);
+    }
+
     private boolean hasChecksum() {
         return progress.checksumAlgorithm != null || progress.expectedChecksum != null;
+    }
+
+    private IOException checksumConfigurationError() {
+        if (!hasChecksum()) return null;
+        try {
+            ChecksumAlgorithm algorithm = TextUtils.isEmpty(progress.checksumAlgorithm)
+                    ? null : ChecksumAlgorithm.valueOf(progress.checksumAlgorithm);
+            new FileChecksum(algorithm, progress.expectedChecksum);
+            return null;
+        } catch (IllegalArgumentException error) {
+            return new IOException(error.getMessage(), error);
+        }
     }
 
     private void requireConfigurable() {
@@ -205,6 +225,9 @@ public class DownloadTask implements Runnable {
     public synchronized DownloadTask refreshRequest(Request<File, ? extends Request> request) {
         requireSaved();
         requireConfigurable();
+        if (invalidConfigurationNotPersisted) {
+            throw new IllegalStateException("cannot refresh a request with an invalid checksum configuration");
+        }
         if (request == null || TextUtils.isEmpty(request.getBaseUrl())) {
             throw new IllegalArgumentException("download request or URL is empty");
         }
@@ -232,10 +255,20 @@ public class DownloadTask implements Runnable {
 
     public synchronized DownloadTask save() {
         requireOwner();
+        DownloadManager manager = DownloadManager.getInstance();
+        IOException checksumError = checksumConfigurationError();
+        if (checksumError != null && manager.get(progress.tag) != null) {
+            requireConfigurable();
+            // 保留已有持久化配置和断点；当前无效配置只用于本次失败回调。
+            generation++;
+            firstSave = false;
+            configurationNeedsSave = false;
+            invalidConfigurationNotPersisted = true;
+            return this;
+        }
         String path = !TextUtils.isEmpty(progress.folder) && !TextUtils.isEmpty(progress.fileName)
                 ? new File(progress.folder, progress.fileName).getAbsolutePath() : null;
         boolean reconfigure = configurationNeedsSave || (path != null && !Objects.equals(path, progress.filePath));
-        DownloadManager manager = DownloadManager.getInstance();
         Progress previous = firstSave || reconfigure ? manager.get(progress.tag) : null;
         if (reconfigure && !firstSave && !hasChecksum() && previous != null
                 && previous.checksumAlgorithm == null && previous.expectedChecksum == null
@@ -260,7 +293,7 @@ public class DownloadTask implements Runnable {
             // 没有摘要时无法确认新旧 URL 的文件一致，不恢复旧断点。
             if (hasChecksum() && previous != null && path != null && path.equals(previous.filePath)
                     && Objects.equals(progress.checksumAlgorithm, previous.checksumAlgorithm)
-                    && progress.expectedChecksum.equalsIgnoreCase(previous.expectedChecksum)) {
+                    && sameChecksum(progress.expectedChecksum, previous.expectedChecksum)) {
                 restoreCheckpoint(previous);
             }
         } else if (path != null) {
@@ -277,6 +310,7 @@ public class DownloadTask implements Runnable {
         }
         firstSave = false;
         configurationNeedsSave = false;
+        invalidConfigurationNotPersisted = false;
         if (previous != null && !Objects.equals(previous.downloadPartPath, progress.downloadPartPath)) {
             File obsolete = getOwnedPart(previous);
             if (obsolete != null) {
@@ -338,6 +372,11 @@ public class DownloadTask implements Runnable {
 
     public synchronized void start() {
         requireSaved();
+        IOException checksumError = checksumConfigurationError();
+        if (checksumError != null) {
+            reportChecksumConfigurationError(checksumError);
+            return;
+        }
         if (hasChecksum()) {
             // 完成交付尚未结束时，重复 start 属于当前尝试，不能使其成功回调失效。
             if (requestedDownload == null && !deliveringFinish) enqueueVerified();
@@ -367,6 +406,11 @@ public class DownloadTask implements Runnable {
 
     public synchronized void restart() {
         requireSaved();
+        IOException checksumError = checksumConfigurationError();
+        if (checksumError != null) {
+            reportChecksumConfigurationError(checksumError);
+            return;
+        }
         if (hasChecksum()) {
             cancelVerified();
             resetVerifiedPart();
@@ -383,6 +427,37 @@ public class DownloadTask implements Runnable {
         progress.speed = 0;
         DownloadManager.getInstance().replace(progress);
         start();
+    }
+
+    private void reportChecksumConfigurationError(IOException error) {
+        if (checksumErrorDeliveryGeneration == generation) return;
+        generation++;
+        final long attempt = generation;
+        checksumErrorDeliveryGeneration = attempt;
+        progress.status = Progress.ERROR;
+        progress.speed = 0;
+        progress.exception = error;
+        if (!invalidConfigurationNotPersisted) {
+            try {
+                if (!persistVerified()) OkLogger.w("cannot persist failed download task: " + progress.tag);
+            } catch (RuntimeException persistenceError) {
+                OkLogger.w("cannot persist failed download task: " + progress.tag);
+                OkLogger.printStackTrace(persistenceError);
+            }
+        }
+        HttpUtils.runOnUiThread(() -> {
+            try {
+                notifyListeners(attempt, listener -> listener.onStart(progress));
+                notifyListeners(attempt, listener -> {
+                    if (progress.status == Progress.ERROR) listener.onProgress(progress);
+                });
+                notifyListeners(attempt, listener -> listener.onError(progress));
+            } finally {
+                synchronized (DownloadTask.this) {
+                    if (checksumErrorDeliveryGeneration == attempt) checksumErrorDeliveryGeneration = -1;
+                }
+            }
+        });
     }
 
     /** 暂停的方法 */

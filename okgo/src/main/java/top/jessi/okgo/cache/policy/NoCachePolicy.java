@@ -18,6 +18,7 @@ package top.jessi.okgo.cache.policy;
 import androidx.annotation.NonNull;
 
 import java.io.File;
+import java.io.IOException;
 
 import top.jessi.okgo.cache.CacheEntity;
 import top.jessi.okgo.cache.CacheMode;
@@ -84,6 +85,14 @@ public class NoCachePolicy<T> extends BaseCachePolicy<T> {
                 }
                 if (isCanceled()) return;
                 Callback<?> callbackView = callback;
+                if (callbackView instanceof FileCallback && ((FileCallback) callbackView).hasChecksum()) {
+                    try {
+                        ((FileCallback) callbackView).checkChecksumConfiguration();
+                    } catch (IOException failure) {
+                        onError(Response.error(false, rawCall, null, failure));
+                        return;
+                    }
+                }
                 if (callbackView instanceof FileCallback && ((FileCallback) callbackView).hasChecksum()
                         && callbackView == rawCall.request().tag(FileCallback.class)) {
                     checkExistingFile((FileCallback) callbackView);

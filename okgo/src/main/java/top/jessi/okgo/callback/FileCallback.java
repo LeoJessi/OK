@@ -44,7 +44,7 @@ public abstract class FileCallback extends AbsCallback<File> {
         convert.setCallback(this);
     }
 
-    /** 校验已有文件或下载结果的 MD5，摘要必须是 32 位十六进制字符串。 */
+    /** 校验已有文件或下载结果的 MD5，摘要必须是 32 位十六进制字符串；格式错误通过请求失败报告。 */
     public FileCallback(String destFileDir, String destFileName, String md5) {
         this(destFileDir, destFileName, ChecksumAlgorithm.MD5, md5);
     }
@@ -64,6 +64,11 @@ public abstract class FileCallback extends AbsCallback<File> {
     /** 是否启用了下载文件摘要校验。 */
     public final boolean hasChecksum() {
         return convert.hasChecksum();
+    }
+
+    /** 检查摘要参数，不访问文件或网络。 */
+    public final void checkChecksumConfiguration() throws IOException {
+        convert.checkChecksumConfiguration();
     }
 
     /** 在工作线程检查指定文件是否匹配摘要。 */

@@ -49,6 +49,7 @@ public class FileConvert implements Converter<File> {
     private final String fileName;          //目标文件存储的文件名
     private Callback<File> callback;        //下载回调
     private final FileChecksum checksum;
+    private final IllegalArgumentException checksumError;
 
     public FileConvert() {
         this(null);
@@ -62,16 +63,30 @@ public class FileConvert implements Converter<File> {
         this.folder = folder;
         this.fileName = fileName;
         this.checksum = null;
+        this.checksumError = null;
     }
 
     public FileConvert(String folder, String fileName, ChecksumAlgorithm algorithm, String expectedChecksum) {
         this.folder = folder;
         this.fileName = fileName;
-        this.checksum = new FileChecksum(algorithm, expectedChecksum);
+        FileChecksum parsedChecksum = null;
+        IllegalArgumentException validationError = null;
+        try {
+            parsedChecksum = new FileChecksum(algorithm, expectedChecksum);
+        } catch (IllegalArgumentException error) {
+            validationError = error;
+        }
+        this.checksum = parsedChecksum;
+        this.checksumError = validationError;
     }
 
     public boolean hasChecksum() {
-        return checksum != null;
+        return checksum != null || checksumError != null;
+    }
+
+    /** 检查摘要参数，错误可在发起网络请求前报告。 */
+    public void checkChecksumConfiguration() throws IOException {
+        if (checksumError != null) throw new IOException(checksumError.getMessage(), checksumError);
     }
 
     public void setCallback(Callback<File> callback) {
@@ -80,6 +95,7 @@ public class FileConvert implements Converter<File> {
 
     /** 目标文件名明确时，在工作线程中校验已有文件。 */
     public File findVerifiedFile(Call call) throws IOException, NoSuchAlgorithmException {
+        checkChecksumConfiguration();
         if (!hasChecksum() || TextUtils.isEmpty(fileName)) return null;
         File target = new File(getTargetDirectory(), fileName).getAbsoluteFile();
         try {
@@ -91,6 +107,7 @@ public class FileConvert implements Converter<File> {
 
     @Override
     public File convertResponse(Response response) throws Throwable {
+        checkChecksumConfiguration();
         boolean verify = hasChecksum();
         if (verify && !response.isSuccessful()) {
             throw new IOException("download failed: HTTP " + response.code());

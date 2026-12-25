@@ -70,7 +70,13 @@ final class VerifiedDownload {
 
     File execute(DownloadFileLease lease) throws IOException {
         checkCanceled();
-        FileChecksum checksum = new FileChecksum(ChecksumAlgorithm.valueOf(algorithm), expectedChecksum);
+        FileChecksum checksum;
+        try {
+            ChecksumAlgorithm parsedAlgorithm = TextUtils.isEmpty(algorithm) ? null : ChecksumAlgorithm.valueOf(algorithm);
+            checksum = new FileChecksum(parsedAlgorithm, expectedChecksum);
+        } catch (IllegalArgumentException error) {
+            throw new IOException(error.getMessage(), error);
+        }
         try {
             File target = TextUtils.isEmpty(filePath) ? null : new File(filePath);
             File part = null;
